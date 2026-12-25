@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <system_error>
 #include <utility>
 
 #include "digi-selector.h"
@@ -13,7 +15,7 @@ namespace libsidplayEZ
 using DigiMode = reSIDfp::DigiMode;
 
 // The CSV vocabulary; the raw* measurement modes are internal and stay out
-static constexpr std::array<std::pair<std::string_view, DigiMode>, 18>	modeNames = { {
+static constexpr std::array<std::pair<std::string_view, DigiMode>, 20>	modeNames = { {
 	{ "nibble",		DigiMode::nibble },
 	{ "mahoney",	DigiMode::mahoney },
 	{ "freq1",		DigiMode::freq1 },
@@ -32,6 +34,8 @@ static constexpr std::array<std::pair<std::string_view, DigiMode>, 18>	modeNames
 	{ "output2x",	DigiMode::output2x },
 	{ "output3x",	DigiMode::output3x },
 	{ "output4x",	DigiMode::output4x },
+	{ "speech2",	DigiMode::speech2 },
+	{ "speech3",	DigiMode::speech3 },
 } };
 
 static const DigiMode* findMode ( const std::string& name )
@@ -62,7 +66,7 @@ DigiSelector::digiInfo DigiSelector::getDigi ( const char* _path, const char* _f
 
 		for ( const auto& tune : digiTunes )
 			if ( path == tune.tune )
-				return { tune.mode, tune.digi, true };
+				return { tune.mode, tune.digi, true, tune.chip };
 	}
 
 	for ( const auto& player : digiPlayers )
@@ -120,7 +124,18 @@ std::string DigiSelector::setDigiTunes ( const std::string& csvStr )
 		if ( ! mode )
 			return "tune '" + tune + "': '" + modeName + "' is not a digi mode";
 
-		digiTunes.emplace_back ( tune, *mode, true );
+		auto	chip = 0;
+
+		if ( const auto chipText = csv.get ( i, "chip" ); ! chipText.empty () )
+		{
+			const auto	end = chipText.data () + chipText.size ();
+			const auto	[ ptr, ec ] = std::from_chars ( chipText.data (), end, chip );
+
+			if ( ec != std::errc {} || ptr != end || chip < 1 )
+				return "tune '" + tune + "': '" + chipText + "' is not a chip number";
+		}
+
+		digiTunes.emplace_back ( tune, *mode, true, chip );
 	}
 
 	return csv.getError ();

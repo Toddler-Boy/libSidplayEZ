@@ -19,6 +19,9 @@ public:
 
 		// An entry exists either way; "none" rows are covered non-digis
 		bool				covered = false;
+
+		// The only chip with a digi, counted from 1; 0 = any of them
+		int					chip = 0;
 	};
 
 	// The tune entry wins over any player signature, being the most specific
@@ -40,6 +43,7 @@ private:
 		std::string			tune;
 		reSIDfp::DigiMode	mode;
 		bool				digi;	// false = a "none" row, an established non-digi
+		int					chip = 0;
 	};
 
 	std::vector<playerEntry>	digiPlayers;

@@ -64,6 +64,9 @@ struct SidTuneInfoEZ
 	// set this without digiPlayer); scans skip the unknown-mode detection
 	bool			digiCovered = false;
 
+	// The only chip with a digi, counted from 1; 0 = any of them
+	int				digiChip = 0;
+
 	// e.g. "Martin Galway", "Rob Hubbard", "GoatTracker", etc.
 	std::string			chipProfile;
 	bool				chipProfileIsApproved = false;

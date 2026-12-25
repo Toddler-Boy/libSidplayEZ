@@ -301,6 +301,7 @@ bool libsidplayEZ::Player::setTuneNumber ( unsigned int songNo, const bool useFi
 		stiEZ.digiMode = digi.mode;
 		stiEZ.digiPlayer = digi.digiPlayer;
 		stiEZ.digiCovered = digi.covered;
+		stiEZ.digiChip = digi.chip;
 
 		engine.setDigiCapture ( stiEZ.digiMode );
 	}

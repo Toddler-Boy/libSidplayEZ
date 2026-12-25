@@ -35,7 +35,7 @@ namespace reSIDfp
 // Smoothing corners per capture mode in Hz, tuned by eye to sit just above
 // each technique's real content bandwidth (everything above is stair-step
 // artifacts or carrier); DigiMode order
-static constexpr std::array<int, 21>	cornerHz =
+static constexpr std::array<int, 23>	cornerHz =
 {
 	1500,	// nibble: volume-register players run at a few kHz (CIA-timed NMIs), lower corner than the byte modes
 	3000,	// mahoney
@@ -55,6 +55,8 @@ static constexpr std::array<int, 21>	cornerHz =
 	3000,	// output2x
 	3000,	// output3x
 	3000,	// output4x
+	3000,	// speech2
+	3000,	// speech3
 	3000,	// rawCtrl3
 	3000,	// rawPw1
 	1500,	// unknown: the buffer carries plain nibble levels
@@ -240,6 +242,22 @@ int8_t DigiCapture::capture ( const uint8_t* lastpoke, const Voice<is6581>* voic
 
 		case DigiMode::output4x:
 			level = float ( mixedSample ) * ( 4.0f / 64.0f );
+			break;
+
+		case DigiMode::speech2:
+			// Warp 8 speech synthesis: voice 2, hard-synced to the pitch on
+			// voice 1, forms the vowels, voice 3 and the filter add the rest.
+			// Music on the same chip never syncs voice 2 without ring modulation
+			if ( ( lastpoke[ 0x0B ] & 0x06 ) == 0x02 )
+				level = float ( mixedSample ) * ( 1.0f / 64.0f );
+			break;
+
+		case DigiMode::speech3:
+			// Linus: all three voices form the words behind a band-pass plus
+			// high-pass filter, voice 3 hard-synced. The music uses either
+			// one, but never both together
+			if ( ( lastpoke[ 0x12 ] & 0x02 ) && ( lastpoke[ 0x18 ] & 0x70 ) == 0x60 )
+				level = float ( mixedSample ) * ( 0.5f / 64.0f );
 			break;
 
 		case DigiMode::unknown:
