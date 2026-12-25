@@ -18,6 +18,9 @@ public:
 
 		// Bass adjustment (usually negative values to push them down, as it's usually boosted by 6-9dB)
 		double	bass = 0.0;
+
+		// Level of the FM chip against the SIDs (in dB)
+		double	fm = 0.0;
 	};
 
 	using profileMap = std::unordered_map<std::string, settings>;

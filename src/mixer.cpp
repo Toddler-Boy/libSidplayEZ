@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
 
 #include "fm/SoundExpander.h"
@@ -197,7 +198,7 @@ void Mixer::mixSoundExpander ( const int count ) noexcept
 
 	// A lone SID plays at full level on both sides, so the FM chip does too
 	const auto	isStereo = m_sampleBuffer[ 1 ] && m_chips.size () > 1;
-	const auto	scale = ( isStereo ? centerGain : 1.0f ) / ( INT16_MAX + 1 );
+	const auto	scale = ( isStereo ? centerGain : 1.0f ) * m_fmGain / ( INT16_MAX + 1 );
 
 	const auto	buf = m_soundExpander->getBuffer ();
 
@@ -270,6 +271,12 @@ void Mixer::addSid ( sidemu* chip ) noexcept
 void Mixer::setChannels ( std::vector<SidTuneInfo::channel_t> channels ) noexcept
 {
 	m_channels = std::move ( channels );
+}
+//-----------------------------------------------------------------------------
+
+void Mixer::setFmLevel ( const float decibels ) noexcept
+{
+	m_fmGain = std::pow ( 10.0f, decibels / 20.0f );
 }
 //-----------------------------------------------------------------------------
 

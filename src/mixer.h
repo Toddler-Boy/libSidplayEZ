@@ -44,6 +44,7 @@ private:
 
 	SoundExpander*	m_soundExpander = nullptr;
 	bool			m_fmDigi = false;
+	float			m_fmGain = 1.0f;
 
 	// Output channel per chip, empty when the tune does not place them itself
 	std::vector<SidTuneInfo::channel_t>	m_channels;
@@ -102,6 +103,11 @@ public:
 	* Hand out the FM cartridge's output as the first chip's digi
 	*/
 	void setFmDigi ( bool enable ) noexcept { m_fmDigi = enable; }
+
+	/**
+	* Level of the FM cartridge against the SIDs
+	*/
+	void setFmLevel ( float decibels ) noexcept;
 
 	/**
 	* Place the chips. Only a tune that states its own placement (PSID v5) sets this

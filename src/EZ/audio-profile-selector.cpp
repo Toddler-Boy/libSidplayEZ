@@ -66,6 +66,7 @@ std::string AudioProfileSelector::setProfiles ( const std::string& csvStr )
 
 		setting.width = csv.get ( i, "width", setting.width );
 		setting.bass = csv.get ( i, "bass", setting.bass );
+		setting.fm = csv.get ( i, "fm", setting.fm );
 
 		stereoProfiles[ name ] = setting;
 	}

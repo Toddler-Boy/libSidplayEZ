@@ -113,6 +113,7 @@ public:
 	void set8580CombinedWaveforms ( reSIDfp::CombinedWaveforms cws, const float threshold );
 
 	void setDigiCapture ( const reSIDfp::DigiMode mode );
+	void setFmLevel ( const float decibels )	{	m_mixer.setFmLevel ( decibels );	}
 	void setDigiScan ( const reSIDfp::DigiMode mode );
 
 	void setDigiSmoothing ( const bool enable );

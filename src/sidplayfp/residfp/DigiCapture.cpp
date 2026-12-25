@@ -35,7 +35,7 @@ namespace reSIDfp
 // Smoothing corners per capture mode in Hz, tuned by eye to sit just above
 // each technique's real content bandwidth (everything above is stair-step
 // artifacts or carrier); DigiMode order
-static constexpr std::array<int, 24>	cornerHz =
+static constexpr std::array<int, 25>	cornerHz =
 {
 	1500,	// nibble: volume-register players run at a few kHz (CIA-timed NMIs), lower corner than the byte modes
 	3000,	// mahoney
@@ -57,6 +57,7 @@ static constexpr std::array<int, 24>	cornerHz =
 	3000,	// output4x
 	3000,	// speech2
 	3000,	// speech3
+	3000,	// sync3
 	3000,	// fm
 	3000,	// rawCtrl3
 	3000,	// rawPw1
@@ -259,6 +260,13 @@ int8_t DigiCapture::capture ( const uint8_t* lastpoke, const Voice<is6581>* voic
 			// one, but never both together
 			if ( ( lastpoke[ 0x12 ] & 0x02 ) && ( lastpoke[ 0x18 ] & 0x70 ) == 0x60 )
 				level = float ( mixedSample ) * ( 0.5f / 64.0f );
+			break;
+
+		case DigiMode::sync3:
+			// Single vowels: voice 3 holds the resonance, hard-synced to the
+			// sliding pitch on voice 2
+			if ( lastpoke[ 0x12 ] & 0x02 )
+				level = float ( mixedSample ) * ( 1.0f / 64.0f );
 			break;
 
 		case DigiMode::fm:

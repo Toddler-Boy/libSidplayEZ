@@ -311,21 +311,13 @@ bool libsidplayEZ::Player::setTuneNumber ( unsigned int songNo, const bool useFi
 	// but we can provide a list where we want a full or narrowed stereo field and bass-adjustment
 	//
 	{
-		const auto audioProfile = sharedConfig->audioSelector.getProfile ( info->path (), info->dataFileName () );
+		const auto	audioProfile = sharedConfig->audioSelector.getProfile ( info->path (), info->dataFileName () ).value_or ( AudioProfileSelector::settings {} );
 
-		// The mixer follows the same flag when placing the chips
-		stiEZ.wantsStereo = info->hasSidChannels ();
+		stiEZ.stereoWidth = audioProfile.width;
+		stiEZ.bassAdjust = float ( audioProfile.bass );
+		stiEZ.fmAdjust = float ( audioProfile.fm );
 
-		if ( audioProfile )
-		{
-			stiEZ.stereoWidth = audioProfile->width;
-			stiEZ.bassAdjust = float ( audioProfile->bass );
-		}
-		else if ( stiEZ.wantsStereo )
-		{
-			// A tune that places its chips gets the full authored field
-			stiEZ.stereoWidth = 100;
-		}
+		engine.setFmLevel ( stiEZ.fmAdjust );
 	}
 
 	return readyToPlay;
