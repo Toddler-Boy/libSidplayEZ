@@ -32,6 +32,7 @@ class MOS656X;
 class Player;
 class SerialPort;
 class sidemu;
+class SoundExpander;
 class Timer;
 class Tod;
 template<typename> class sidemuSpec;
@@ -41,7 +42,7 @@ template<typename> class sidemuSpec;
 class SaveState final
 {
 public:
-	static constexpr uint8_t	formatVersion = 1;
+	static constexpr uint8_t	formatVersion = 2;
 
 	// Keeps the RAM image initialise () produced, the baseline save () diffs against
 	static void captureReference ( Player& player );
@@ -86,6 +87,7 @@ private:
 	template<class A> static void io ( A& a, reSIDfp::ExternalFilter& filter );
 	template<class A> static void io ( A& a, reSIDfp::SincResampler& resampler );
 	template<class A> static void io ( A& a, reSIDfp::DigiCapture& digi );
+	template<class A> static void io ( A& a, SoundExpander& expander );
 };
 
 }

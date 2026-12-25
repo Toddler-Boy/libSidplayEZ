@@ -32,6 +32,7 @@
 #include "Banks/ExtraSidBank.h"
 
 #include "../EventScheduler.h"
+#include "../fm/SoundExpander.h"
 
 #include "c64env.h"
 #include "c64cpu.h"
@@ -115,6 +116,9 @@ private:
 
 	/// Extra SIDs
 	sidBankMap_t extraSidBanks;
+
+	/// FM cartridge in I/O Area #2, if the tune wants one
+	SoundExpander* soundExpander = nullptr;
 
 	/// I/O Area #1 and #2
 	DisconnectedBusBank disconnectedBusBank;
@@ -234,7 +238,14 @@ public:
 	bool addExtraSid ( sidemu* s, uint16_t address ) noexcept;
 
 	/**
-	* Remove all the SIDs.
+	* Plug an FM cartridge into I/O Area #2
+	*/
+	void setSoundExpander ( SoundExpander* expander ) noexcept;
+
+	[[ nodiscard ]] Bank& getOpenBus () noexcept { return disconnectedBusBank; }
+
+	/**
+	* Remove all the SIDs and the FM cartridge.
 	*/
 	void clearSids () noexcept;
 

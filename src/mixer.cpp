@@ -24,10 +24,13 @@
 #include <cassert>
 #include <cstring>
 
+#include "fm/SoundExpander.h"
 #include "mixer.h"
 #include "sidemu.h"
 
 namespace libsidplayfp {
+
+constexpr auto	centerGain = 0.708f;	// -3dB per side
 
 //-----------------------------------------------------------------------------
 
@@ -35,6 +38,9 @@ void Mixer::clockChips () noexcept
 {
 	for ( auto chp : m_chips )
 		chp->clock ();
+
+	if ( m_soundExpander )
+		m_soundExpander->clock ();
 }
 //-----------------------------------------------------------------------------
 
@@ -42,6 +48,9 @@ void Mixer::resetBufs () noexcept
 {
 	for ( auto chp : m_chips )
 		chp->setBufferPos ( 0 );
+
+	if ( m_soundExpander )
+		m_soundExpander->setBufferPos ( 0 );
 }
 //-----------------------------------------------------------------------------
 
@@ -117,8 +126,6 @@ void Mixer::doMix () noexcept
 		//
 		// Render every chip into the left buffer, the right one, or both
 		//
-		constexpr auto	centerGain = 0.708f;	// Center gain (-3dB)
-
 		// The first chip on a side assigns, the rest sum
 		bool	written[ 2 ] = { false, false };
 
@@ -140,29 +147,28 @@ void Mixer::doMix () noexcept
 			}
 		};
 
-		for ( auto i = 0; auto chp : m_chips )
+		// Without a placement by the tune, everything past the second chip is centered
+		auto getChannel = [ this ] ( const size_t i )
+		{
+			if ( i < m_channels.size () )
+				return m_channels[ i ];
+
+			return i == 0 ? SidTuneInfo::CHANNEL_LEFT : i == 1 ? SidTuneInfo::CHANNEL_RIGHT : SidTuneInfo::CHANNEL_CENTER;
+		};
+
+		for ( auto i = size_t ( 0 ); auto chp : m_chips )
 		{
 			const auto	buf = chp->getBuffer ();
 
-			if ( ! m_channels.empty () )
+			switch ( getChannel ( i ) )
 			{
-				// The tune places its own chips
-				const auto	side = ( i < int ( m_channels.size () ) && m_channels[ i ] ) ? 1 : 0;
-				renderTo ( side, buf, 1.0f );
-			}
-			else if ( i == 0 )
-			{
-				renderTo ( 0, buf, 1.0f );
-			}
-			else if ( i == 1 )
-			{
-				renderTo ( 1, buf, 1.0f );
-			}
-			else
-			{
-				// The third chip and anything past it is centred
-				renderTo ( 0, buf, centerGain );
-				renderTo ( 1, buf, centerGain );
+				case SidTuneInfo::CHANNEL_LEFT:		renderTo ( 0, buf, 1.0f );	break;
+				case SidTuneInfo::CHANNEL_RIGHT:	renderTo ( 1, buf, 1.0f );	break;
+
+				case SidTuneInfo::CHANNEL_CENTER:
+					renderTo ( 0, buf, centerGain );
+					renderTo ( 1, buf, centerGain );
+					break;
 			}
 
 			// move the unhandled data to start of buffer, if any
@@ -178,7 +184,32 @@ void Mixer::doMix () noexcept
 				std::copy_n ( m_sampleBuffer[ ! side ] + m_sampleIndex, toCopy, m_sampleBuffer[ side ] + m_sampleIndex );
 	}
 
+	if ( m_soundExpander )
+		mixSoundExpander ( toCopy );
+
 	m_sampleIndex += toCopy;
+}
+//-----------------------------------------------------------------------------
+
+void Mixer::mixSoundExpander ( const int count ) noexcept
+{
+	assert ( m_soundExpander->getBufferPos () >= count && "the FM chip has to keep up with the SIDs" );
+
+	// A lone SID plays at full level on both sides, so the FM chip does too
+	const auto	isStereo = m_sampleBuffer[ 1 ] && m_chips.size () > 1;
+	const auto	scale = ( isStereo ? centerGain : 1.0f ) / ( INT16_MAX + 1 );
+
+	const auto	buf = m_soundExpander->getBuffer ();
+
+	for ( const auto side : m_sampleBuffer )
+		if ( side )
+			for ( auto i = 0; i < count; ++i )
+				side[ m_sampleIndex + uint32_t ( i ) ] += buf[ i ] * scale;
+
+	// Keep what did not fit
+	const auto	samplesLeft = m_soundExpander->getBufferPos () - count;
+	std::copy_n ( buf + count, samplesLeft, buf );
+	m_soundExpander->setBufferPos ( samplesLeft );
 }
 //-----------------------------------------------------------------------------
 
@@ -221,6 +252,7 @@ void Mixer::clearSids () noexcept
 {
 	m_chips.clear ();
 	m_channels.clear ();
+	m_soundExpander = nullptr;
 }
 //-----------------------------------------------------------------------------
 
@@ -231,7 +263,7 @@ void Mixer::addSid ( sidemu* chip ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Mixer::setChannels ( std::vector<uint8_t> channels ) noexcept
+void Mixer::setChannels ( std::vector<SidTuneInfo::channel_t> channels ) noexcept
 {
 	m_channels = std::move ( channels );
 }

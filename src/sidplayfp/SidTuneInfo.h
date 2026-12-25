@@ -49,6 +49,12 @@ public:
 		SIDMODEL_ANY
 	};
 
+	using channel_t = enum : std::uint8_t {
+		CHANNEL_LEFT,
+		CHANNEL_RIGHT,
+		CHANNEL_CENTER
+	};
+
 	using compatibility_t = enum : std::uint8_t {
 		COMPATIBILITY_C64,		// File is C64 compatible
 		COMPATIBILITY_PSID,		// File is PSID specific
@@ -83,9 +89,11 @@ public:
 
 	[[ nodiscard ]] SidTuneInfo::model_t sidModel ( unsigned int i ) const { return getSidModel ( i ); }	// The SID chip model(s) requested by the sidtune
 
-	// Whether the tune places its chips itself (4E), and which output channel the nth one wants
+	// Whether the tune places its chips itself (PSID v5), and which output channel the nth one wants
 	[[ nodiscard ]] bool hasSidChannels () const { return getHasSidChannels (); }
-	[[ nodiscard ]] int sidChannel ( unsigned int i ) const { return getSidChannel ( i ); }
+	[[ nodiscard ]] SidTuneInfo::channel_t sidChannel ( unsigned int i ) const { return getSidChannel ( i ); }
+
+	[[ nodiscard ]] bool usesOpl () const { return getUsesOpl (); }		// The tune plays on an FM chip at $DF00 as well
 
 	[[ nodiscard ]] SidTuneInfo::compatibility_t compatibility () const { return getCompatibility (); }		// Compatibility requirements
 
@@ -140,7 +148,8 @@ private:
 
 	[[ nodiscard ]] virtual model_t getSidModel ( unsigned int i ) const = 0;
 	[[ nodiscard ]] virtual bool getHasSidChannels () const = 0;
-	[[ nodiscard ]] virtual int getSidChannel ( unsigned int i ) const = 0;
+	[[ nodiscard ]] virtual channel_t getSidChannel ( unsigned int i ) const = 0;
+	[[ nodiscard ]] virtual bool getUsesOpl () const = 0;
 	[[ nodiscard ]] virtual compatibility_t getCompatibility () const = 0;
 
 	[[ nodiscard ]] virtual unsigned int getNumberOfInfoStrings () const = 0;

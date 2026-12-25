@@ -173,6 +173,9 @@ protected:
 	/// For files with header: offset to real data
 	uint32_t fileOffset = 0;
 
+	/// For files with data behind the C64 data: its size
+	uint32_t trailerLen = 0;
+
 	buffer_t cache;
 
 	SidTuneBase ();

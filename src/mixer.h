@@ -26,11 +26,13 @@
 #include <vector>
 
 #include "EZ/config.h"
+#include "sidplayfp/SidTuneInfo.h"
 
 namespace libsidplayfp
 {
 
 class sidemu;
+class SoundExpander;
 
 /**
 * This class implements the mixer
@@ -40,8 +42,10 @@ class Mixer
 private:
 	std::vector<sidemu*>	m_chips;
 
+	SoundExpander*	m_soundExpander = nullptr;
+
 	// Output channel per chip, empty when the tune does not place them itself
-	std::vector<uint8_t>	m_channels;
+	std::vector<SidTuneInfo::channel_t>	m_channels;
 
 	// Mixer settings
 	float*		m_sampleBuffer[ 2 ] = { nullptr, nullptr };
@@ -51,11 +55,13 @@ private:
 
 	uint32_t	m_sampleRate = 0;
 
+	void mixSoundExpander ( int count ) noexcept;
+
 public:
 	void doMix () noexcept;
 
 	/**
-	* This clocks the SID chips to the present moment, if they aren't already
+	* This clocks the chips to the present moment, if they aren't already
 	*/
 	void clockChips () noexcept;
 
@@ -75,7 +81,7 @@ public:
 	void begin ( std::span<float> bufferL, std::span<float> bufferR, std::span<const std::span<int8_t>> buffersDigi ) noexcept;
 
 	/**
-	* Remove all SIDs from the mixer
+	* Remove all SIDs and the FM cartridge from the mixer
 	*/
 	void clearSids () noexcept;
 
@@ -87,11 +93,16 @@ public:
 	void addSid ( sidemu* chip ) noexcept;
 
 	/**
-	* Place the chips. Only a tune that states its own placement (4E) sets this
-	*
-	* @param channels 0 for left, 1 for right, one entry per chip, or empty
+	* Mix in an FM cartridge, centered
 	*/
-	void setChannels ( std::vector<uint8_t> channels ) noexcept;
+	void setSoundExpander ( SoundExpander* expander ) noexcept { m_soundExpander = expander; }
+
+	/**
+	* Place the chips. Only a tune that states its own placement (PSID v5) sets this
+	*
+	* @param channels one entry per chip, or empty
+	*/
+	void setChannels ( std::vector<SidTuneInfo::channel_t> channels ) noexcept;
 
 	/**
 	* Get a SID from the mixer

@@ -19,21 +19,22 @@
 *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <array>
 #include <cstdint>
-#include <vector>
+#include <span>
+#include <string>
 
+#include "PSIDInfo.h"
 #include "SidTuneBase.h"
 #include "../sidplayfp/SidTune.h"
 
 namespace libsidplayfp
 {
 
-constexpr auto	PSID_MAXSTRLEN = 32;
-
 // Header has been extended for 'RSID' format
 // The following changes are present:
 //		id = 'RSID'
-//		version = 2, 3 or 4
+//		version = 2, 3, 4 or 5
 //		play, load and speed reserved 0
 //		psidspecific flag is called C64BASIC flag
 //		init cannot be under ROMS/IO memory area
@@ -43,7 +44,7 @@ constexpr auto	PSID_MAXSTRLEN = 32;
 struct psidHeader
 {
 	uint32_t	id;						// 'PSID' or 'RSID' (ASCII)
-	uint16_t	version;				// 1, 2, 3, or 4
+	uint16_t	version;				// 1, 2, 3, 4 or 5
 	uint16_t	data;					// 16-bit offset to binary data in file
 	uint16_t	load;					// 16-bit C64 address to load file to
 	uint16_t	init;					// 16-bit C64 address of init subroutine
@@ -52,17 +53,15 @@ struct psidHeader
 	uint16_t	start;					// start song out of [1..256]
 	uint32_t	speed;					// bit: 0=50 Hz, 1=CIA 1 Timer A (default: 60 Hz)
 
-	char	name[ PSID_MAXSTRLEN ];		// ASCII strings, 32 characters long and NOT terminated by a trailing zero
-	char	author[ PSID_MAXSTRLEN ];
-	char	released[ PSID_MAXSTRLEN ];
+	psidinfo::strings_t	infoStrings;	// title, author and released
 
 	uint16_t	flags;					// only version >= 2
 	uint8_t		relocStartPage;			// only version >= 2ng
 	uint8_t		relocPages;				// only version >= 2ng
-	uint8_t		sidChipBase2;			// only version >= 3
-	uint8_t		sidChipBase3;			// only version >= 4
-
-	std::vector<uint16_t>	extraSids;	// one nSidFlags word per additional SID, 4E only
+	uint8_t		sidChipBase2;			// only version 3 and 4
+	uint8_t		sidChipBase3;			// only version 4
+	uint8_t		multiSidConfig;			// only version 5
+	uint8_t		sidAddressConfigStart;	// only version 5
 };
 //-----------------------------------------------------------------------------
 
@@ -72,7 +71,13 @@ enum
 	PSID_SPECIFIC = 1 << 1, // These two are mutually exclusive
 	PSID_BASIC = 1 << 1,
 	PSID_CLOCK = 3 << 2,
-	PSID_SIDMODEL = 3 << 4
+	PSID_SIDMODEL = 3 << 4,
+
+	// Version 5 only, the first two take the place of the other chips' models
+	PSID_PANLAYOUT = 3 << 6,
+	PSID_PANMODE = 3 << 8,
+	PSID_SONGLENGTHS = 1 << 10,
+	PSID_OPL = 1 << 11
 };
 
 enum
@@ -92,20 +97,15 @@ enum
 };
 
 constexpr auto	psid_headerSize = 118;
+constexpr auto	psid_infoOffset = 22;
 constexpr auto	psidv2_headerSize = psid_headerSize + 6;
 
-// WebSid's "SID file format+": a variable length list of SIDs with an output channel each,
-// instead of v3/v4's hard coded second and third. See sid-format-4E.md
-constexpr uint16_t	PSID_VERSION_4E = 0x004E;
-
-// Output channel, at the same bit in the main flags word and in every nSidFlags word
-constexpr auto	PSID_CHANNEL = 1 << 6;
-
-// Where the nSidFlags list starts, on the word that v2 reserved
-constexpr auto	psid4E_extraSidsOffset = psidv2_headerSize - 2;
-
-// The chip address, as the two centre nibbles: 0x42 is $D420
-constexpr auto	psid4E_addressShift = 8;
+/**
+* Whether a header byte is a valid address for a chip past the first. It holds the
+* two center nibbles, 0x42 is $D420
+*/
+[[ nodiscard ]] bool isExtraSidAddress ( uint8_t headerByte );
+[[ nodiscard ]] constexpr uint16_t extraSidAddress ( const uint8_t headerByte )	{	return uint16_t ( 0xD000 | headerByte << 4 );	}
 
 // Magic fields
 constexpr	uint32_t PSID_ID = 0x50534944;
@@ -124,6 +124,17 @@ public:
 	* @throw loadError if PSID file is corrupt
 	*/
 	[[ nodiscard ]] static SidTuneBase* load ( buffer_t& dataBuf );
+
+	/**
+	* Title, author and released of a file, which may be cut off after them
+	*/
+	[[ nodiscard ]] static psidinfo::strings_t readInfoStrings ( uint16_t version, std::span<const uint8_t> file );
+
+	/**
+	* The flags word with nothing but chip models in the model bits of the second and third chip
+	*/
+	[[ nodiscard ]] static uint16_t modelFlags ( uint16_t version, uint16_t flags );
+
 	[[ nodiscard ]] const char* createMD5 ( char* md5 ) override;
 	[[ nodiscard ]] const char* createMD5New ( char* md5 ) override;
 

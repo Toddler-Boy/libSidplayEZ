@@ -22,6 +22,7 @@
 */
 
 #include <cstdint>
+#include <memory>
 #include <span>
 
 #include "sidplayfp/SidConfig.h"
@@ -29,6 +30,7 @@
 #include "SidInfoImpl.h"
 #include "sidemu.h"
 
+#include "fm/SoundExpander.h"
 #include "mixer.h"
 #include "c64/c64.h"
 
@@ -49,6 +51,8 @@ private:
 	SidConfig	m_cfg;				// User Configuration Settings
 
 	std::vector<sidemu*>	m_sidEmu;	// emulation of the actual SID chips, as many as the tune asks for
+
+	std::unique_ptr<SoundExpander>	m_soundExpander;	// only for tunes that ask for an FM chip
 
 	std::string	m_errorString = "N/A";
 

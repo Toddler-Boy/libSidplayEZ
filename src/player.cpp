@@ -318,11 +318,11 @@ bool Player::setConfig ( const SidConfig& cfg, bool force )
 		// Only a tune that places its own chips overrides the mixer default
 		if ( tuneInfo->hasSidChannels () )
 		{
-			std::vector<uint8_t>	channels;
+			std::vector<SidTuneInfo::channel_t>	channels;
 			channels.reserve ( addresses.size () );
 
 			for ( auto i = 0u; i < addresses.size (); ++i )
-				channels.push_back ( uint8_t ( tuneInfo->sidChannel ( i ) ) );
+				channels.push_back ( tuneInfo->sidChannel ( i ) );
 
 			m_mixer.setChannels ( std::move ( channels ) );
 		}
@@ -460,6 +460,7 @@ void Player::sidDestroy ()
 		delete a;
 
 	m_sidEmu.clear ();
+	m_soundExpander.reset ();
 }
 //-----------------------------------------------------------------------------
 
@@ -511,6 +512,14 @@ void Player::sidCreate ( SidConfig::sid_model_t defaultModel, bool forced, const
 
 		m_mixer.addSid ( s );
 	}
+
+	if ( tuneInfo->usesOpl () )
+	{
+		m_soundExpander = std::make_unique<SoundExpander> ( m_c64.getEventScheduler (), m_c64.getOpenBus () );
+
+		m_c64.setSoundExpander ( m_soundExpander.get () );
+		m_mixer.setSoundExpander ( m_soundExpander.get () );
+	}
 }
 //-----------------------------------------------------------------------------
 
@@ -519,6 +528,10 @@ void Player::sidParams ( double cpuFreq, int frequency )
 	for ( auto i = 0; i < m_mixer.getNumChips (); i++ )
 		if ( auto s = m_mixer.getSid ( i ) )
 			s->sampling ( float ( cpuFreq ), frequency );
+
+	// Rounded like the SIDs' clock, so both resample in lockstep
+	if ( m_soundExpander )
+		m_soundExpander->setSampling ( float ( cpuFreq ), frequency );
 }
 //-----------------------------------------------------------------------------
 

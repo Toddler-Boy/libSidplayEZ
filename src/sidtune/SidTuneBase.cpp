@@ -83,8 +83,11 @@ const char CHR_tab[ 256 ] =
 /// The Commodore 64 memory size
 constexpr uint32_t MAX_MEMORY = 65536;
 
+/// Song lengths behind the C64 data, 4 bytes for each of up to 256 songs
+constexpr uint32_t MAX_TRAILERLEN = 256 * 4;
+
 /// C64KB + LOAD + PSID
-constexpr uint32_t MAX_FILELEN = MAX_MEMORY + 2 + 0x7C;
+constexpr uint32_t MAX_FILELEN = MAX_MEMORY + 2 + 0x7C + MAX_TRAILERLEN;
 
 /// Minimum load address for real c64 only tunes
 constexpr uint16_t SIDTUNE_R64_MIN_LOAD_ADDR = 0x07e8;
@@ -289,6 +292,11 @@ void SidTuneBase::acceptSidTune ( const char* dataFileName, const char* infoFile
 
 	info.m_dataFileLen = uint32_t ( buf.size () );
 	info.m_c64dataLen = uint32_t ( buf.size () - fileOffset );
+
+	if ( trailerLen >= info.m_c64dataLen )
+		throw loadError ( ERR_TRUNCATED );
+
+	info.m_c64dataLen -= trailerLen;
 
 	// Calculate any remaining addresses and then confirm all the file details are correct
 	resolveAddrs ( &buf[ fileOffset ] );

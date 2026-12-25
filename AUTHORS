@@ -22,6 +22,7 @@ supplied contributions or code was derived from their work:
                         backporting fixes from jsidplay2 and VICE,
                         emulation improvements
     André Fachat      - reloc65
+    Nuke.YKT          - YM3812 emulation (Nuked OPL2 Lite)
     Michael Hartmann  - build system removal, code refactoring,
                         simplifications, modernizations, chip-profiles
 

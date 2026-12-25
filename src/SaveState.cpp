@@ -145,6 +145,14 @@ bool SaveState::io ( A& a, Player& player )
 		if ( ! ioChip ( a, *chip ) )
 			return false;
 
+	auto	hasExpander = player.m_soundExpander != nullptr;
+	a ( hasExpander );
+	if ( hasExpander != ( player.m_soundExpander != nullptr ) )
+		return false;
+
+	if ( hasExpander )
+		io ( a, *player.m_soundExpander );
+
 	ioRam ( a, m.mmu.ramBank.ram, player.m_stateReference.data (), ramSize );
 	ioRam ( a, m.colorRAMBank.ram, player.m_stateReference.data () + ramSize, colorRamSize );
 
@@ -602,6 +610,24 @@ template<class A>
 void SaveState::io ( A& a, reSIDfp::DigiCapture& d )
 {
 	a ( d.lp1, d.lp2, d.dc, d.carminaLp );
+}
+//-----------------------------------------------------------------------------
+
+template<class A>
+void SaveState::io ( A& a, SoundExpander& e )
+{
+	a ( e.chip.state, e.selectedRegister, e.accessClock, e.samplePosition, e.heldSample, e.dcLevel, e.bufferPos );
+
+	if ( e.bufferPos < 0 || size_t ( e.bufferPos ) > e.buffer.size () )
+	{
+		a.fail ();
+		return;
+	}
+
+	a.bytes ( e.buffer.data (), size_t ( e.bufferPos ) * sizeof ( int16_t ) );
+
+	io ( a, e.resampler.s1 );
+	io ( a, e.resampler.s2 );
 }
 //-----------------------------------------------------------------------------
 

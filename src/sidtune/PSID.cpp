@@ -22,11 +22,12 @@
 
 #include "PSID.h"
 
+#include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <string>
 
+#include "PSIDv5.h"
 #include "../sidplayfp/SidTuneInfo.h"
 
 #include "../MD5/MD5.h"
@@ -51,6 +52,29 @@ SidTuneInfo::model_t getSidModel ( uint16_t modelFlag )
 		return SidTuneInfo::SIDMODEL_8580;
 
 	return SidTuneInfo::SIDMODEL_UNKNOWN;
+}
+//-----------------------------------------------------------------------------
+
+bool isExtraSidAddress ( const uint8_t headerByte )
+{
+	// Only even values are valid
+	if ( headerByte & 1 )
+		return false;
+
+	// Ranges $00-$41 ($D000-$D410) and $80-$DF ($D800-$DDF0) are invalid
+	return headerByte > 0x41 && ( headerByte < 0x80 || headerByte > 0xDF );
+}
+//-----------------------------------------------------------------------------
+
+psidinfo::strings_t PSID::readInfoStrings ( const uint16_t version, const std::span<const uint8_t> file )
+{
+	return psidinfo::read ( version, file.size () > psid_infoOffset ? file.subspan ( psid_infoOffset ) : std::span<const uint8_t> () );
+}
+//-----------------------------------------------------------------------------
+
+uint16_t PSID::modelFlags ( const uint16_t version, const uint16_t flags )
+{
+	return version == 5 ? uint16_t ( flags & ~( PSID_PANLAYOUT | PSID_PANMODE ) ) : flags;
 }
 //-----------------------------------------------------------------------------
 
@@ -98,34 +122,22 @@ void PSID::readHeader ( const buffer_t& dataBuf, psidHeader& hdr )
 	hdr.songs = get_big16 ( &dataBuf[ 14 ] );
 	hdr.start = get_big16 ( &dataBuf[ 16 ] );
 	hdr.speed = endian_big32 ( &dataBuf[ 18 ] );
-	memcpy ( hdr.name, &dataBuf[ 22 ], PSID_MAXSTRLEN );
-	memcpy ( hdr.author, &dataBuf[ 54 ], PSID_MAXSTRLEN );
-	memcpy ( hdr.released, &dataBuf[ 86 ], PSID_MAXSTRLEN );
+	hdr.infoStrings = readInfoStrings ( hdr.version, dataBuf );
 
 	if ( hdr.version >= 2 )
 	{
 		if ( dataBuf.size () < ( psidv2_headerSize + 2 ) )
 			throw loadError ( ERR_TRUNCATED );
 
-		// Read v2/3/4 fields
+		// Read v2/3/4/5 fields
 		hdr.flags = get_big16 ( &dataBuf[ 118 ] );
 		hdr.relocStartPage = dataBuf[ 120 ];
 		hdr.relocPages = dataBuf[ 121 ];
 
-		if ( hdr.version == PSID_VERSION_4E )
+		if ( hdr.version == 5 )
 		{
-			// A word per additional SID, ending at a zero word. A lying header cannot get
-			// past the smaller of the declared data offset and the real file length
-			const auto	listEnd = std::min ( size_t ( hdr.data ), dataBuf.size () );
-
-			for ( auto pos = size_t ( psid4E_extraSidsOffset ); pos + 2 <= listEnd; pos += 2 )
-			{
-				const auto	nSidFlags = get_big16 ( &dataBuf[ pos ] );
-				if ( ! nSidFlags )
-					break;
-
-				hdr.extraSids.push_back ( nSidFlags );
-			}
+			hdr.multiSidConfig = dataBuf[ 122 ];
+			hdr.sidAddressConfigStart = dataBuf[ 123 ];
 		}
 		else
 		{
@@ -152,7 +164,7 @@ void PSID::tryLoad ( const psidHeader& pHeader )
 			case 2:
 			case 3:
 			case 4:
-			case PSID_VERSION_4E:
+			case 5:
 				break;
 
 			default:
@@ -167,7 +179,7 @@ void PSID::tryLoad ( const psidHeader& pHeader )
 			case 2:
 			case 3:
 			case 4:
-			case PSID_VERSION_4E:
+			case 5:
 				break;
 
 			default:
@@ -239,53 +251,35 @@ void PSID::tryLoad ( const psidHeader& pHeader )
 		info.m_relocStartPage = pHeader.relocStartPage;
 		info.m_relocPages = pHeader.relocPages;
 
-		auto validateAddress = [] ( uint8_t address )
+		if ( pHeader.version == 5 )
 		{
-			// Only even values are valid
-			if ( address & 1 )
-				return false;
+			info.m_usesOpl = flags & PSID_OPL;
+			info.m_sidChipAddresses = psidv5::sidAddresses ( pHeader.multiSidConfig, pHeader.sidAddressConfigStart, info.m_usesOpl );
 
-			// Ranges $00-$41 ($D000-$D410) and $80-$DF ($D800-$DDF0) are invalid
-			// Any invalid value means that no second SID is used, like $00
-			if ( address <= 0x41 || ( address >= 0x80 && address <= 0xdf ) )
-				return false;
+			const auto	numChips = info.m_sidChipAddresses.size ();
+			info.m_sidModels.assign ( numChips, getSidModel ( flags >> 4 ) );
 
-			return true;
-		};
+			// A lone chip has nothing to place
+			if ( numChips > 1 )
+				info.m_sidChannels = psidv5::sidChannels ( psidv5::PanLayout ( ( flags & PSID_PANLAYOUT ) >> 6 ), psidv5::PanMode ( ( flags & PSID_PANMODE ) >> 8 ), int ( numChips ) );
 
-		if ( pHeader.version == PSID_VERSION_4E )
-		{
-			// Only 4E places its chips, so other versions leave the list empty
-			info.m_sidChannels.push_back ( uint8_t ( ( flags & PSID_CHANNEL ) != 0 ) );
-
-			for ( const auto nSidFlags : pHeader.extraSids )
-			{
-				const auto	address = uint8_t ( nSidFlags >> psid4E_addressShift );
-				if ( ! validateAddress ( address ) )
-					continue;
-
-				const auto	model = getSidModel ( nSidFlags >> 4 );
-
-				info.m_sidChipAddresses.push_back ( 0xd000 | uint16_t ( address << 4 ) );
-
-				// An unknown model means the chip follows the main SID
-				info.m_sidModels.push_back ( model != SidTuneInfo::SIDMODEL_UNKNOWN ? model : info.m_sidModels[ 0 ] );
-				info.m_sidChannels.push_back ( uint8_t ( ( nSidFlags & PSID_CHANNEL ) != 0 ) );
-			}
+			// A table with one entry per song ends the file
+			if ( flags & PSID_SONGLENGTHS )
+				trailerLen = std::max<uint32_t> ( pHeader.songs, 1 ) * 4;
 		}
 		else if ( pHeader.version >= 3 )
 		{
-			if ( validateAddress ( pHeader.sidChipBase2 ) )
+			if ( isExtraSidAddress ( pHeader.sidChipBase2 ) )
 			{
-				info.m_sidChipAddresses.push_back ( 0xd000 | uint16_t ( pHeader.sidChipBase2 << 4 ) );
+				info.m_sidChipAddresses.push_back ( extraSidAddress ( pHeader.sidChipBase2 ) );
 				info.m_sidModels.push_back ( getSidModel ( flags >> 6 ) );
 			}
 
 			if ( pHeader.version >= 4 )
 			{
-				if ( pHeader.sidChipBase3 != pHeader.sidChipBase2 && validateAddress ( pHeader.sidChipBase3 ) )
+				if ( pHeader.sidChipBase3 != pHeader.sidChipBase2 && isExtraSidAddress ( pHeader.sidChipBase3 ) )
 				{
-					info.m_sidChipAddresses.push_back ( 0xd000 | uint16_t ( pHeader.sidChipBase3 << 4 ) );
+					info.m_sidChipAddresses.push_back ( extraSidAddress ( pHeader.sidChipBase3 ) );
 					info.m_sidModels.push_back ( getSidModel ( flags >> 8 ) );
 				}
 			}
@@ -306,21 +300,7 @@ void PSID::tryLoad ( const psidHeader& pHeader )
 	// Create the speed/clock setting table.
 	convertOldStyleSpeedToTables ( speed, clock );
 
-	// Copy info strings
-	auto toStdString = [ this ] ( const char* infoStr )
-	{
-		char	tmp[ PSID_MAXSTRLEN + 1 ] = {};
-
-		// The fields may use all 32 chars with no trailing zero
-		for ( auto i = 0; i < PSID_MAXSTRLEN && infoStr[ i ]; i++ )
-			tmp[ i ] = infoStr[ i ];
-
-		info.m_infoString.emplace_back ( tmp );
-	};
-
-	toStdString ( pHeader.name );
-	toStdString ( pHeader.author );
-	toStdString ( pHeader.released );
+	info.m_infoString.assign ( pHeader.infoStrings.begin (), pHeader.infoStrings.end () );
 
 	if ( musPlayer )
 		throw loadError ( "Compute!'s Sidplayer MUS data is not supported yet" ); // TODO

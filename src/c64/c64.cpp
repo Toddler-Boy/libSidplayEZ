@@ -130,6 +130,9 @@ void c64::reset () noexcept
 	for ( auto bck : extraSidBanks )
 		bck.second->reset ();
 
+	if ( soundExpander )
+		soundExpander->reset ();
+
 	irqCount = 0;
 	oldBAState = true;
 
@@ -196,6 +199,13 @@ bool c64::addExtraSid ( sidemu* s, uint16_t address ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+void c64::setSoundExpander ( SoundExpander* expander ) noexcept
+{
+	soundExpander = expander;
+	ioBank.setBank ( 0xf, expander );
+}
+//-----------------------------------------------------------------------------
+
 c64::~c64 ()
 {
 	clearSids ();
@@ -205,6 +215,7 @@ c64::~c64 ()
 void c64::clearSids () noexcept
 {
 	sidBank.setSID ( nullptr );
+	soundExpander = nullptr;
 
 	resetIoBank ();
 
