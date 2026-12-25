@@ -684,6 +684,12 @@ void Player::set6581LeakageRate ( const double value )
 }
 //-----------------------------------------------------------------------------
 
+FmVoices Player::getFmVoices () const noexcept
+{
+	return m_soundExpander ? m_soundExpander->getVoices () : FmVoices {};
+}
+//-----------------------------------------------------------------------------
+
 bool Player::getDigiWriteRates ( int sidNum, reSIDfp::DigiCapture::WriteRates& rates )
 {
 	if ( auto s = m_mixer.getSid ( sidNum ) )

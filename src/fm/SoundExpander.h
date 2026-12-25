@@ -53,6 +53,8 @@ public:
 	*/
 	void clock () noexcept;
 
+	[[ nodiscard ]] FmVoices getVoices () const noexcept	{	return chip.getVoices ();	}
+
 	// Bank functions
 	void poke ( uint16_t address, uint8_t value ) noexcept override;
 	[[ nodiscard ]] uint8_t peek ( uint16_t address ) noexcept override;

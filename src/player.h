@@ -148,6 +148,8 @@ public:
 	[[ nodiscard ]] uint16_t getCia1TimerA () const { return m_c64.getCia1TimerA (); }
 
 	bool getSidStatus ( int sidNum, uint8_t regs[ 32 ] );
+	// Silent voices when the tune has no FM chip
+	[[ nodiscard ]] FmVoices getFmVoices () const noexcept;
 	bool getDigiWriteRates ( int sidNum, reSIDfp::DigiCapture::WriteRates& rates );
 
 	// Cycles of the last IRQ as a game would pay them: one jsr/rts plus the play routine

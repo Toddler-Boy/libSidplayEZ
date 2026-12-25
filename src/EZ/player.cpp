@@ -315,6 +315,7 @@ bool libsidplayEZ::Player::setTuneNumber ( unsigned int songNo, const bool useFi
 
 		stiEZ.stereoWidth = audioProfile.width;
 		stiEZ.bassAdjust = float ( audioProfile.bass );
+		stiEZ.usesFm = info->usesOpl ();
 		stiEZ.fmAdjust = float ( audioProfile.fm );
 
 		engine.setFmLevel ( stiEZ.fmAdjust );

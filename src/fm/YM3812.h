@@ -22,6 +22,8 @@
 #include <array>
 #include <cstdint>
 
+#include "FmVoice.h"
+
 namespace libsidplayfp
 {
 
@@ -51,6 +53,12 @@ public:
 	* Run the chip for one sample
 	*/
 	[[ nodiscard ]] int16_t clock () noexcept;
+
+	/**
+	* Pitch and volume of every voice, as its carrier plays them. The rhythm section has
+	* two drums on each of its last two voices, the louder one counts
+	*/
+	[[ nodiscard ]] FmVoices getVoices () const noexcept;
 
 private:
 	static constexpr auto	numOperators = 18;

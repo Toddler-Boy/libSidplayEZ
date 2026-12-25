@@ -593,6 +593,32 @@ void YM3812::clockOperators () noexcept
 }
 //-----------------------------------------------------------------------------
 
+FmVoices YM3812::getVoices () const noexcept
+{
+	FmVoices	voices;
+
+	// In steps of 0.1875 dB
+	auto attenuation = [] ( const Operator& op ) { return op.envelope + op.level; };
+
+	for ( auto channelNo = 0; auto& voice : voices )
+	{
+		const auto&	modulator = state.operators[ size_t ( modulatorOf ( channelNo ) ) ];
+		const auto&	carrier = state.operators[ size_t ( modulatorOf ( channelNo ) + 3 ) ];
+
+		const auto	hasTwoDrums = state.rhythm && channelNo >= 7;
+		const auto&	op = hasTwoDrums && attenuation ( modulator ) < attenuation ( carrier ) ? modulator : carrier;
+
+		voice.phaseStep = op.phaseStep;
+		voice.isDrum = state.rhythm && channelNo >= 6;
+		voice.volume = uint32_t ( 0xFF - std::min ( attenuation ( op ), 0xFF ) );
+
+		++channelNo;
+	}
+
+	return voices;
+}
+//-----------------------------------------------------------------------------
+
 int YM3812::mixOperators () const noexcept
 {
 	auto	mix = 0;

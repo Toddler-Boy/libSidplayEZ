@@ -78,6 +78,7 @@ struct SidTuneInfoEZ
 	// Stereo data
 	int				stereoWidth = 0;	// in percent, from 0 to 100
 	float			bassAdjust = 0.0f;	// in dB, usually negative values to push them down, as the defaults tend to be high
+	bool			usesFm = false;		// The tune plays on an FM chip as well
 	float			fmAdjust = 0.0f;	// in dB, level of the FM chip against the SIDs
 
 	// Technical data
