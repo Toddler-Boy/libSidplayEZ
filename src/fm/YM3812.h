@@ -143,6 +143,7 @@ private:
 		uint8_t		vibratoPos = 0;
 
 		bool		waveformSelect = false;
+		bool		phaseHeld = false;		// test bit, the frequency alone picks the point on the wave
 		bool		noteSelect = false;
 		bool		compositeSpeech = false;
 		bool		compositeSpeechKey = false;

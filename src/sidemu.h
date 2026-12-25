@@ -125,6 +125,9 @@ public:
 	// The unknown scan mode's per-register change counts
 	[[ nodiscard ]] virtual const reSIDfp::DigiCapture::WriteRates& getDigiWriteRates () const noexcept = 0;
 
+	// The digi smoothing and centering, for a level that comes from outside the chip
+	[[ nodiscard ]] virtual int8_t conditionDigi ( float level ) noexcept = 0;
+
 	virtual void digiSmoothing ( bool enable ) noexcept = 0;
 
 	virtual void filter6581Curve ( double filterCurve ) noexcept = 0;
@@ -227,6 +230,8 @@ public:
 	[[ nodiscard ]] const reSIDfp::DigiCapture::WriteRates& getDigiWriteRates () const noexcept override { return m_sid.getDigiWriteRates (); }
 
 	void getStatus ( uint8_t regs[ 0x20 ] ) const noexcept override { m_sid.getRegs ( regs ); }
+
+	[[ nodiscard ]] int8_t conditionDigi ( const float level ) noexcept override { return m_sid.conditionDigi ( level ); }
 
 	void digiSmoothing ( bool enable ) noexcept override { m_sid.setDigiSmoothing ( enable ); }
 

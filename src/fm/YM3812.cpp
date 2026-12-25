@@ -176,7 +176,11 @@ void YM3812::write ( const uint8_t reg, const uint8_t value ) noexcept
 {
 	switch ( reg )
 	{
-		case 0x01:	state.waveformSelect = value & 0x20;	return;
+		case 0x01:
+			state.phaseHeld = value & 0x04;
+			state.waveformSelect = value & 0x20;
+			return;
+
 		case 0x02:	state.timers[ 0 ].preset = value;		return;
 		case 0x03:	state.timers[ 1 ].preset = value;		return;
 
@@ -559,7 +563,7 @@ void YM3812::clockOperator () noexcept
 	}
 
 	auto	phase = int ( op.phase >> 9 & 0xFFFF );
-	op.phase = ( isStarting ? 0 : op.phase ) + step;
+	op.phase = ( isStarting || state.phaseHeld ? 0 : op.phase ) + step;
 
 	if constexpr ( operatorNo >= hihat )
 		phase = rhythmPhase<operatorNo> ( phase );

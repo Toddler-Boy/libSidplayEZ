@@ -15,7 +15,7 @@ namespace libsidplayEZ
 using DigiMode = reSIDfp::DigiMode;
 
 // The CSV vocabulary; the raw* measurement modes are internal and stay out
-static constexpr std::array<std::pair<std::string_view, DigiMode>, 20>	modeNames = { {
+static constexpr std::array<std::pair<std::string_view, DigiMode>, 21>	modeNames = { {
 	{ "nibble",		DigiMode::nibble },
 	{ "mahoney",	DigiMode::mahoney },
 	{ "freq1",		DigiMode::freq1 },
@@ -36,6 +36,7 @@ static constexpr std::array<std::pair<std::string_view, DigiMode>, 20>	modeNames
 	{ "output4x",	DigiMode::output4x },
 	{ "speech2",	DigiMode::speech2 },
 	{ "speech3",	DigiMode::speech3 },
+	{ "fm",			DigiMode::fm },
 } };
 
 static const DigiMode* findMode ( const std::string& name )

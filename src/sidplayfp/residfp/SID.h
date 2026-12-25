@@ -486,6 +486,8 @@ public:
 		digi.setMode ( mode );
 	}
 
+	[[ nodiscard ]] int8_t conditionDigi ( const float level ) noexcept	{	return digi.condition ( level );	}
+
 	void setDigiScan ( const DigiMode mode ) noexcept
 	{
 		digi.setScanMode ( mode );

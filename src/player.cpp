@@ -25,6 +25,7 @@
 
 #include "player.h"
 
+#include "sidplayfp/residfp/DigiMode.h"
 #include "sidplayfp/SidTune.h"
 #include "sidplayfp/SidTuneInfo.h"
 
@@ -556,6 +557,8 @@ void Player::setDigiCapture ( const reSIDfp::DigiMode mode )
 	for ( auto i = 0; i < m_mixer.getNumChips (); i++ )
 		if ( auto s = m_mixer.getSid ( i ) )
 			s->setDigiCapture ( mode );
+
+	m_mixer.setFmDigi ( mode == reSIDfp::DigiMode::fm );
 }
 //-----------------------------------------------------------------------------
 
@@ -564,6 +567,8 @@ void Player::setDigiScan ( const reSIDfp::DigiMode mode )
 	for ( auto i = 0; i < m_mixer.getNumChips (); i++ )
 		if ( auto s = m_mixer.getSid ( i ) )
 			s->setDigiScan ( mode );
+
+	m_mixer.setFmDigi ( mode == reSIDfp::DigiMode::fm );
 }
 //-----------------------------------------------------------------------------
 

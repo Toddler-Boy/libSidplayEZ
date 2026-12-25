@@ -65,6 +65,11 @@ public:
 	template <bool is6581>
 	[[ nodiscard ]] int8_t capture ( const uint8_t* lastpoke, const Voice<is6581>* voice, int mixedSample ) noexcept;
 
+	/**
+	* The smoothing and centering every mode ends with, for a level from outside
+	*/
+	[[ nodiscard ]] int8_t condition ( float level ) noexcept;
+
 	// unknown only: how often each write register ($D400-$D418) changed, per
 	// 60 Hz block; busyBlocks counts blocks with digi-rate change density
 	static constexpr int	watchedRegs = 25;

@@ -43,6 +43,7 @@ private:
 	std::vector<sidemu*>	m_chips;
 
 	SoundExpander*	m_soundExpander = nullptr;
+	bool			m_fmDigi = false;
 
 	// Output channel per chip, empty when the tune does not place them itself
 	std::vector<SidTuneInfo::channel_t>	m_channels;
@@ -96,6 +97,11 @@ public:
 	* Mix in an FM cartridge, centered
 	*/
 	void setSoundExpander ( SoundExpander* expander ) noexcept { m_soundExpander = expander; }
+
+	/**
+	* Hand out the FM cartridge's output as the first chip's digi
+	*/
+	void setFmDigi ( bool enable ) noexcept { m_fmDigi = enable; }
 
 	/**
 	* Place the chips. Only a tune that states its own placement (PSID v5) sets this

@@ -201,6 +201,10 @@ void Mixer::mixSoundExpander ( const int count ) noexcept
 
 	const auto	buf = m_soundExpander->getBuffer ();
 
+	if ( m_fmDigi && ! m_digiBuffers.empty () )
+		for ( auto i = 0; i < count; ++i )
+			m_digiBuffers.front ()[ m_sampleIndex + uint32_t ( i ) ] = m_chips.front ()->conditionDigi ( float ( buf[ i ] ) * ( 1.5f / 64.0f ) );
+
 	for ( const auto side : m_sampleBuffer )
 		if ( side )
 			for ( auto i = 0; i < count; ++i )
