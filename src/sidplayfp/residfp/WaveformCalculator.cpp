@@ -43,12 +43,16 @@ using CombinedWaveformConfig = struct
 	float distance2;
 };
 
+// Table values can sit exactly on the threshold, fast-math would decide those differently per platform
+#pragma float_control ( precise, on, push )
+
 namespace
 {
 	// Distance functions
 	float exponentialDistance ( float distance, int i ) noexcept
 	{
-		return std::pow ( distance, float ( -i ) );
+		// Not std::pow, its inline wrapper keeps the fast-math of the header
+		return ::powf ( distance, float ( -i ) );
 	}
 
 	float linearDistance ( float distance, int i ) noexcept
@@ -264,5 +268,7 @@ void WaveformCalculator::buildPulldownTable ( std::vector<int16_t>& pulldownTabl
 	}
 }
 //-----------------------------------------------------------------------------
+
+#pragma float_control ( pop )
 
 } // namespace reSIDfp
