@@ -101,6 +101,62 @@ void copyPoweronPattern ( sidmemory& mem )
 }
 //-----------------------------------------------------------------------------
 
+static constexpr uint16_t	basicRomStart = 0xa000;
+
+[[ nodiscard ]] static int instructionLength ( const uint8_t opcode )
+{
+	switch ( opcode )
+	{
+		case 0x20:									return 3;	// JSR
+		case 0x00:	case 0x40:	case 0x60:			return 1;	// BRK, RTI, RTS
+		default:									break;
+	}
+
+	const auto	column = opcode & 0x1f;
+
+	switch ( column )
+	{
+		case 0x02:															return opcode >= 0x80 ? 2 : 1;
+		case 0x08:	case 0x0a:	case 0x12:	case 0x18:	case 0x1a:			return 1;
+		case 0x09:	case 0x0b:												return 2;
+		default:															break;
+	}
+
+	return column < 0x08 || ( column >= 0x10 && column < 0x18 ) ? 2 : 3;
+}
+//-----------------------------------------------------------------------------
+
+[[ nodiscard ]] static bool isEndOfCode ( const uint8_t opcode )
+{
+	// BRK, RTI, JMP, RTS, JMP ()
+	return opcode == 0x00 || opcode == 0x40 || opcode == 0x4c || opcode == 0x60 || opcode == 0x6c;
+}
+//-----------------------------------------------------------------------------
+
+bool psiddrv::isInitRunningIntoBasicRom ( const uint8_t* c64Data ) const
+{
+	const auto	load = uint32_t ( m_tuneInfo->loadAddr () );
+	const auto	end = load + m_tuneInfo->c64dataLen ();
+	const auto	init = uint32_t ( m_tuneInfo->initAddr () );
+
+	if ( init < load || init >= basicRomStart || end <= basicRomStart )
+		return false;
+
+	auto	addr = init;
+	while ( addr < basicRomStart )
+	{
+		const auto	opcode = c64Data[ addr - load ];
+
+		addr += uint32_t ( instructionLength ( opcode ) );
+
+		if ( isEndOfCode ( opcode ) && addr <= basicRomStart )
+			return false;
+	}
+
+	return true;
+}
+//-----------------------------------------------------------------------------
+
 uint8_t psiddrv::iomap ( uint16_t addr ) const
 {
 	// Force Real C64 Compatibility
@@ -118,7 +174,7 @@ uint8_t psiddrv::iomap ( uint16_t addr ) const
 	* $36 for load end/play in $a000 - $ffff
 	* $37 for the rest
 	*/
-	if ( addr < 0xa000 )		return 0x37;  // Basic-ROM, Kernal-ROM, I/O
+	if ( addr < basicRomStart )	return 0x37;  // Basic-ROM, Kernal-ROM, I/O
 	if ( addr < 0xd000 )		return 0x36;  // Kernal-ROM, I/O
 	if ( addr >= 0xe000 )		return 0x35;  // I/O only
 
@@ -203,7 +259,7 @@ bool psiddrv::drvReloc ()
 }
 //-----------------------------------------------------------------------------
 
-void psiddrv::install ( sidmemory& mem, uint8_t video )
+void psiddrv::install ( sidmemory& mem, uint8_t video, const uint8_t* c64Data )
 {
 	mem.fillRam ( 0, uint8_t ( 0 ), 0x3ff );
 
@@ -254,7 +310,7 @@ void psiddrv::install ( sidmemory& mem, uint8_t video )
 	pos += 2;
 
 	// Set init address io bank value
-	mem.writeMemByte ( pos++, iomap ( m_tuneInfo->initAddr () ) );
+	mem.writeMemByte ( pos++, iomap ( isInitRunningIntoBasicRom ( c64Data ) ? basicRomStart : m_tuneInfo->initAddr () ) );
 
 	// Set play address io bank value
 	mem.writeMemByte ( pos++, iomap ( m_tuneInfo->playAddr () ) );

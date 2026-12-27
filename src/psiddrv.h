@@ -54,6 +54,11 @@ private:
 	*/
 	[[ nodiscard ]] uint8_t iomap ( uint16_t addr ) const;
 
+	/**
+	* Does the init code start below $a000 and run on into the memory under the Basic ROM?
+	*/
+	[[ nodiscard ]] bool isInitRunningIntoBasicRom ( const uint8_t* c64Data ) const;
+
 public:
 	psiddrv ( const SidTuneInfo* tuneInfo )
 		: m_tuneInfo ( tuneInfo )
@@ -69,12 +74,13 @@ public:
 
 	/**
 	* Install the driver
-	* Must be called after the tune has been placed in memory.
+	* Must be called before the tune is placed in memory.
 	*
 	* @param mem the c64 memory interface
 	* @param video the PAL/NTSC switch value, 0: NTSC, 1: PAL
+	* @param c64Data the tune's data, starting at its load address
 	*/
-	void install ( sidmemory& mem, uint8_t video );
+	void install ( sidmemory& mem, uint8_t video, const uint8_t* c64Data );
 
 	/**
 	* Get a detailed error message.

@@ -147,7 +147,7 @@ bool Player::initialise ()
 	m_info.m_powerOnDelay = powerOnDelay;
 
 	auto&	mem = m_c64.getMemInterface ();
-	driver.install ( mem, videoSwitch );
+	driver.install ( mem, videoSwitch, m_tune->c64Data () );
 
 	m_irqOverhead = 0;
 	if ( tuneInfo->compatibility () < SidTuneInfo::COMPATIBILITY_R64 && tuneInfo->playAddr () != 0 )
