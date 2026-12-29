@@ -308,6 +308,9 @@ public:
 		// now that fmc8580 (and its shared tables) are fully initialised.
 		this->volume    = fmc8580.getVolume ();
 		this->resonance = fmc8580.getResonance ();
+
+		this->Vbp = this->Vlp = hpIntegrator.getRestingPoint ();
+
 		/**
 		* W/L ratio of frequency DAC bit 0, other bits are proportional.
 		* When no bits are selected a resistance with half W/L ratio is selected.
@@ -344,7 +347,8 @@ public:
 		input ( 0 );	// extremely low digi output, helps with preventing clicks/pops
 	}
 
-	[[ nodiscard ]] sidinline uint16_t clock ( float voice1, float voice2, float voice3 ) noexcept
+	// voices = average over the given cycles, the filter takes one step for all of them
+	[[ nodiscard ]] sidinline uint16_t clock ( float voice1, float voice2, float voice3, [[ maybe_unused ]] unsigned cycles ) noexcept
 	{
 		constexpr auto	leakMutedV3 = static_cast<int>( 0.02 * ( 1 << 12 ) );	// muted voice3 transistor leak
 
@@ -381,8 +385,8 @@ public:
 
 			// Apply filter (local copies prevent aliasing through this-> which forces memory reloads)
 			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
-			const auto	lVbp = hpIntegrator.solve ( lVhp );
-			const auto	lVlp = bpIntegrator.solve ( lVbp );
+			const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
+			const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
 			this->Vhp = int ( lVhp );
 			this->Vbp = int ( lVbp );
 			this->Vlp = int ( lVlp );

@@ -69,8 +69,13 @@ public:
 		: fmc ( _fmc )
 		, opamp_rev_biased ( _fmc.getOpampRevPtr () + ( 1 << 15 ) )
 	{
+		vx = getRestingPoint ();
+
 		setV ( 1.5 );
 	}
+
+	// Output with no charge on the capacitor, where input = output and no current flows
+	[[ nodiscard ]] int getRestingPoint () const noexcept { return opamp_rev_biased[ 0 ]; }
 
 	/**
 	* Set Filter Cutoff resistor ratio.
@@ -97,8 +102,9 @@ public:
 		nVgt = fmc.getNormalizedValue ( Vgt );
 	}
 
-	// 64 bit throughout, so nothing on the way to the result needs a conversion
-	sidinline int64_t solve ( int64_t vi ) noexcept
+	// 64 bit throughout, so nothing on the way to the result needs a conversion.
+	// cycles = how much time the step covers
+	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept
 	{
 		// Make sure we're not in subthreshold mode
 		assert ( vx < nVgt );
@@ -108,7 +114,7 @@ public:
 		const auto	Vgdt = vi < nVgt ? nVgt - vi : 0;	// triode/saturation mode
 
 		// DAC current, scaled by (1/m)*2^13*m*2^16*m*2^16*2^-15 = m*2^30
-		const auto	n_I_dac = n_dac * ( Vgst * Vgst - Vgdt * Vgdt ) >> 19;
+		const auto	n_I_dac = cycles * n_dac * ( Vgst * Vgst - Vgdt * Vgdt ) >> 19;
 
 		// Change in capacitor charge.
 		const auto	newVc = vc + n_I_dac;

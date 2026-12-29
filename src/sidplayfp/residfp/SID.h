@@ -172,6 +172,10 @@ private:
 
 	static constexpr int	numVoices = 3;
 
+	// The voices run every cycle, the filter and all after it once per this many, on their average
+	static constexpr unsigned	filterCycles = 8;
+	static_assert ( filterCycles <= ExternalFilter::maxCycles );
+
 	// SID voices
 	Voice<is6581>	voice[ numVoices ];
 
@@ -346,7 +350,7 @@ private:
 	* the external filter to the current input DC instead of clocking it, so the volume
 	* step produces no DC-blocker transient. All other samples clock normally.
 	*/
-	[[ nodiscard ]] sidinline int clockExternalFilter ( int extIn ) noexcept
+	[[ nodiscard ]] sidinline int clockExternalFilter ( int extIn, unsigned cycles ) noexcept
 	{
 		if ( startupDeclickPending ) [[ unlikely ]]
 		{
@@ -355,7 +359,7 @@ private:
 			return 0;
 		}
 
-		return externalFilter.clock ( extIn );
+		return externalFilter.clock ( extIn, cycles );
 	}
 
 	/**
@@ -817,11 +821,17 @@ public:
 				startupDeclickActive = false;
 		}
 
-		auto output = [ this ] () -> int
+		// Voice outputs added up since the last filter step
+		auto	o1 = 0.0f;
+		auto	o2 = 0.0f;
+		auto	o3 = 0.0f;
+		auto	pending = 0u;
+
+		auto output = [ & ] () -> int
 		{
-			const auto	o1 = voice[ 0 ].output ( voice[ 2 ].waveformGenerator );
-			const auto	o2 = voice[ 1 ].output ( voice[ 0 ].waveformGenerator );
-			const auto	o3 = voice[ 2 ].output ( voice[ 1 ].waveformGenerator );
+			static constexpr float	scale[] = { 0.0f, 1.0f, 1.0f / 2, 1.0f / 3, 1.0f / 4, 1.0f / 5, 1.0f / 6, 1.0f / 7, 1.0f / 8 };
+
+			const auto	r = scale[ pending ];
 
 			if constexpr ( is6581 )
 			{
@@ -829,17 +839,37 @@ public:
 				const auto	env2 = voice[ 1 ].envelopeGenerator.output ();
 				const auto	env3 = voice[ 2 ].envelopeGenerator.output ();
 
-				const auto	input = int ( filter.clock ( o1, o2, o3, env1, env2, env3 ) );
-				return clockExternalFilter ( input + INT16_MIN );
+				const auto	input = int ( filter.clock ( o1 * r, o2 * r, o3 * r, env1, env2, env3, pending ) );
+				return clockExternalFilter ( input + INT16_MIN, pending );
 			}
 			else
 			{
- 				const auto	input = int ( filter.clock ( o1, o2, o3 ) );
- 				return clockExternalFilter ( input + INT16_MIN );
+ 				const auto	input = int ( filter.clock ( o1 * r, o2 * r, o3 * r, pending ) );
+ 				return clockExternalFilter ( input + INT16_MIN, pending );
  			}
 		};
 
 		auto    s = 0;
+
+		auto stepFilter = [ & ]
+		{
+			const auto	out = output ();
+
+			for ( ; pending; --pending )
+			{
+				if ( resampler.input ( out ) ) [[ unlikely ]]
+				{
+					buf[ s ] = resampler.output ();
+
+					volRegBuf[ s ] = digi.capture ( lastpoke, voice, buf[ s ] );
+
+					++s;
+				}
+			}
+
+			o1 = o2 = o3 = 0.0f;
+		};
+
 		while ( cycles ) [[ likely ]]
 		{
 			if ( const auto delta_t = std::min ( nextVoiceSync, cycles ); delta_t > 0 ) [[ likely ]]
@@ -856,14 +886,12 @@ public:
 					voice[ 1 ].envelopeGenerator.clock ();
 					voice[ 2 ].envelopeGenerator.clock ();
 
-					if ( resampler.input ( output () ) ) [[ unlikely ]]
-					{
-						buf[ s ] = resampler.output ();
+					o1 += voice[ 0 ].output ( voice[ 2 ].waveformGenerator );
+					o2 += voice[ 1 ].output ( voice[ 0 ].waveformGenerator );
+					o3 += voice[ 2 ].output ( voice[ 1 ].waveformGenerator );
 
-						volRegBuf[ s ] = digi.capture ( lastpoke, voice, buf[ s ] );
-
-						++s;
-					}
+					if ( ++pending == filterCycles )
+						stepFilter ();
 				}
 
 				cycles -= delta_t;
@@ -873,6 +901,10 @@ public:
 			if ( ! nextVoiceSync ) [[ unlikely ]]
 				voiceSync ( true );
 		}
+
+		// A register write can follow, it has to find the filter at the current cycle
+		if ( pending )
+			stepFilter ();
 
 		return s;
 	}

@@ -206,7 +206,11 @@ public:
 		, vcr_nVg ( _fmc.getVcr_nVgPtr () )
 		, vcr_n_Ids_biased ( _fmc.getVcr_n_Ids_termPtr () + ( 1 << 15 ) - nVt_nVmin )
 	{
+		vx = getRestingPoint ();
 	}
+
+	// Output with no charge on the capacitor, where input = output and no current flows
+	[[ nodiscard ]] int getRestingPoint () const noexcept { return opamp_rev_biased[ 0 ]; }
 
 	sidinline void refreshSnakeFactor () noexcept
 	{
@@ -219,7 +223,8 @@ public:
 	}
 
 	// 64 bit from the lookups on, so nothing on the way to the result needs a conversion
-	sidinline int64_t solve ( int64_t vi ) noexcept
+	// cycles = how much time the step covers
+	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept
 	{
 		// Make sure Vgst>0 so we're not in subthreshold mode
 		assert ( vx < nVddt );
@@ -272,7 +277,7 @@ public:
 		#endif
 
 		// Change in capacitor charge.
-		const auto	newVc = ( vc + n_I_snake ) + n_I_vcr;
+		const auto	newVc = vc + cycles * ( n_I_snake + n_I_vcr );
 
 		// vx = g(vc)
 		const auto	tmp = newVc >> 15;

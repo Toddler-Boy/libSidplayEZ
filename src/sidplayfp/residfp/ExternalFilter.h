@@ -64,6 +64,10 @@ class ExternalFilter final
 {
 	friend class libsidplayfp::SaveState;
 
+public:
+	// Most cycles one step can cover
+	static constexpr unsigned	maxCycles = 8;
+
 private:
 	// Lowpass filter voltage
 	int Vlp = 0;
@@ -71,8 +75,9 @@ private:
 	// Highpass filter voltage
 	int Vhp = 0;
 
-	int w0lp_1_s7 = 0;
-	int w0hp_1_s17 = 0;
+	// Indexed by the cycles a step covers
+	int	w0lp_1_s17[ maxCycles + 1 ] = {};
+	int	w0hp_1_s17[ maxCycles + 1 ] = {};
 
 	// Load impedance of the attached audio equipment, which sets the DC-blocker
 	// cutoff: 1k (low-impedance load) = 15.9 Hz, 10k (a line-in) = 1.6 Hz
@@ -84,10 +89,17 @@ private:
 	void updateCoefficients () noexcept
 	{
 		// Low-pass:  R = 10kOhm, C = 1000pF; cutoff 1/2*PI*RC = 15915.5 Hz
-		w0lp_1_s7 = static_cast<int32_t>( ( dt / ( dt + getRC ( 10e3, 1000e-12 ) ) ) * ( 1 << 7 ) + 0.5 );
+		const auto	lp = std::floor ( ( dt / ( dt + getRC ( 10e3, 1000e-12 ) ) ) * ( 1 << 7 ) + 0.5 ) / ( 1 << 7 );
 
 		// High-pass: C = 10uF into the external load resistance
-		w0hp_1_s17 = static_cast<int32_t>( ( dt / ( dt + getRC ( extResistance, 10e-6 ) ) ) * ( 1 << 17 ) + 0.5 );
+		const auto	hp = std::floor ( ( dt / ( dt + getRC ( extResistance, 10e-6 ) ) ) * ( 1 << 17 ) + 0.5 ) / ( 1 << 17 );
+
+		// One step over n cycles lands where n single steps with the same input do
+		for ( auto n = 1u; n <= maxCycles; ++n )
+		{
+			w0lp_1_s17[ n ] = int ( ( 1.0 - std::pow ( 1.0 - lp, n ) ) * ( 1 << 17 ) + 0.5 );
+			w0hp_1_s17[ n ] = int ( ( 1.0 - std::pow ( 1.0 - hp, n ) ) * ( 1 << 17 ) + 0.5 );
+		}
 	}
 
 public:
@@ -95,14 +107,15 @@ public:
 	* SID clocking
 	*
 	* @param input
+	* @param cycles how many cycles the step covers
 	*/
-	[[ nodiscard ]] sidinline int clock ( int input ) noexcept
+	[[ nodiscard ]] sidinline int clock ( int input, unsigned cycles ) noexcept
 	{
 		const auto	Vi = input << 11;
-		const auto	dVlp = ( w0lp_1_s7 * ( Vi - Vlp ) >> 7 );
-		const auto	dVhp = ( w0hp_1_s17 * ( Vlp - Vhp ) >> 17 );
-		Vlp += dVlp;
-		Vhp += dVhp;
+		const auto	dVlp = int64_t ( w0lp_1_s17[ cycles ] ) * ( Vi - Vlp ) >> 17;
+		const auto	dVhp = int64_t ( w0hp_1_s17[ cycles ] ) * ( Vlp - Vhp ) >> 17;
+		Vlp += int ( dVlp );
+		Vhp += int ( dVhp );
 
 		return ( Vlp - Vhp ) >> 11;
 	}

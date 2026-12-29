@@ -355,6 +355,8 @@ public:
 		this->volume    = fmc6581.getVolume ();
 		this->resonance = fmc6581.getResonance ();
 
+		this->Vbp = this->Vlp = hpIntegrator.getRestingPoint ();
+
 		updatedCenterFrequency ();
 
 		input ( 0 );
@@ -365,7 +367,8 @@ public:
 		delete[] f0_dac;
 	}
 
-	[[ nodiscard ]] sidinline uint16_t clock ( float voice1, float voice2, float voice3, uint8_t env1, uint8_t env2, uint8_t env3 ) noexcept
+	// voices = average over the given cycles, the filter takes one step for all of them
+	[[ nodiscard ]] sidinline uint16_t clock ( float voice1, float voice2, float voice3, uint8_t env1, uint8_t env2, uint8_t env3, [[ maybe_unused ]] unsigned cycles ) noexcept
 	{
 		constexpr int	leakMutedV3 = static_cast<int>( 0.02 * ( 1 << 12 ) );	// muted voice3 transistor leak
 
@@ -419,13 +422,14 @@ public:
 
 			// Apply filter
 			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
-			const auto	lVbp = hpIntegrator.solve ( lVhp );
-			const auto	lVlp = bpIntegrator.solve ( lVbp );
+			const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
+			const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
 			this->Vhp = int ( lVhp );
 			this->Vbp = int ( lVbp );
 			this->Vlp = int ( lVlp );
 
-			// Mix filter outputs
+			// Mix filter outputs, the offset belongs to them and not to the voices
+			if ( routing & 0x70 )
 			{
 				int	VfltSum[ 2 ] = { 0, 0 };
 
