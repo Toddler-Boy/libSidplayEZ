@@ -27,16 +27,12 @@
 namespace libsidplayfp
 {
 
-class SaveState;
-
 /**
 * Yamaha YM3812 (OPL2) FM synthesizer, with the YM3014 DAC behind it. Software for the
 * older YM3526 (OPL) never enables the waveform selection, and sounds the same on it
 */
 class YM3812 final
 {
-	friend class SaveState;
-
 public:
 	static constexpr auto	clockFrequency = 315.0e6 / 88.0;
 	static constexpr auto	clocksPerSample = 72;

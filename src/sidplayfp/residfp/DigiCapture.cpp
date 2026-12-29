@@ -88,6 +88,7 @@ DigiCapture::DigiCapture ()
 void DigiCapture::setMode ( const DigiMode newMode ) noexcept
 {
 	mode = newMode;
+	counting = mode == DigiMode::unknown;
 	alpha = alphaFor ( cornerHz[ size_t ( mode ) ], sampleRate );
 
 	lp1 = lp2 = dc = carminaLp = 0.0f;
@@ -274,16 +275,9 @@ int8_t DigiCapture::capture ( const uint8_t* lastpoke, const Voice<is6581>* voic
 			return 0;
 
 		case DigiMode::unknown:
-			// No established technique: count the changes of every write
-			// register per block while the buffer carries the plain nibble
-			// level, so the regular wiggler detection stays intact
-			for ( auto i = 0; i < watchedRegs; ++i )
-				if ( lastpoke[ i ] != prevPoke[ i ] )
-				{
-					prevPoke[ i ] = lastpoke[ i ];
-					++blockChanges[ i ];
-				}
-
+			// No established technique: sum up the counted writes per block
+			// while the buffer carries the plain nibble level, so the regular
+			// wiggler detection stays intact
 			if ( --blockCountdown <= 0 )
 			{
 				blockCountdown = blockSamples;

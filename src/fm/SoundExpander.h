@@ -29,16 +29,12 @@
 namespace libsidplayfp
 {
 
-class SaveState;
-
 /**
 * FM cartridge at $DF00-$DFFF: the Commodore SFX Sound Expander and the FM-YAM that
 * follows it. Clocked with the same cycles as the SIDs, it returns as many samples
 */
 class SoundExpander final : public Bank
 {
-	friend class SaveState;
-
 public:
 	/**
 	* @param openBus answers the addresses without a register

@@ -41,8 +41,6 @@ namespace libsidplayfp
 
 class Player final
 {
-	friend class SaveState;
-
 private:
 	c64			m_c64;				// Commodore 64 emulator
 	Mixer		m_mixer;			// Mixer
@@ -60,10 +58,6 @@ private:
 	uint8_t		videoSwitch;					// PAL/NTSC switch value
 	uint16_t	m_irqOverhead = 0;				// PSID driver cycles inside the measured IRQ
 	bool		m_kernalRom = false;
-
-	// RAM and color RAM as initialise () left them, the baseline a save-state
-	// stores its RAM changes against
-	std::vector<uint8_t>	m_stateReference;
 
 	/**
 	* Get the C64 model for the current loaded tune.
@@ -158,11 +152,6 @@ public:
 		const auto	cycles = m_c64.getInterruptCycles ();
 		return cycles > m_irqOverhead ? uint16_t ( cycles - m_irqOverhead ) : uint16_t ( 0 );
 	}
-
-	// The complete emulation state at a play () boundary, restorable into a
-	// player that loaded and initialised the same tune with the same config
-	[[ nodiscard ]] bool saveState ( std::vector<uint8_t>& out );
-	[[ nodiscard ]] bool restoreState ( std::span<const uint8_t> in );
 };
 
 }

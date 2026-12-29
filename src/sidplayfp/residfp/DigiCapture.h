@@ -20,9 +20,8 @@
 */
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
-
-namespace libsidplayfp { class SaveState; }
 
 namespace reSIDfp
 {
@@ -38,8 +37,6 @@ template <bool> class Voice;
 */
 class DigiCapture final
 {
-	friend class libsidplayfp::SaveState;
-
 public:
 	DigiCapture ();
 
@@ -74,6 +71,17 @@ public:
 	// 60 Hz block; busyBlocks counts blocks with digi-rate change density
 	static constexpr int	watchedRegs = 25;
 
+	// Takes every write as it happens: test-bit kicks come and go within one
+	// output sample, comparing the registers per sample would miss them
+	void countWrite ( const int reg, const uint8_t value ) noexcept
+	{
+		if ( ! counting || reg >= watchedRegs || prevPoke[ size_t ( reg ) ] == value )
+			return;
+
+		prevPoke[ size_t ( reg ) ] = value;
+		++blockChanges[ size_t ( reg ) ];
+	}
+
 	struct WriteRates final
 	{
 		std::array<uint16_t, watchedRegs>	maxPerBlock {};
@@ -104,8 +112,9 @@ private:
 	// shared corner serves voice 1)
 	float	carminaLp = 0.0f;
 
-	// unknown only: the register shadow snapshot the per-sample compare runs
-	// against, and the change counters of the running block
+	// unknown only: the last value written to each register, and the change
+	// counters of the running block
+	bool		counting = false;
 	WriteRates	rates;
 	std::array<uint8_t, watchedRegs>	prevPoke {};
 	std::array<uint16_t, watchedRegs>	blockChanges {};

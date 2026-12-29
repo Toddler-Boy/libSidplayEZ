@@ -31,7 +31,6 @@
 
 #include "psiddrv.h"
 #include "romCheck.h"
-#include "SaveState.h"
 #include "sidemu.h"
 
 namespace libsidplayfp
@@ -147,7 +146,7 @@ bool Player::initialise ()
 	m_info.m_powerOnDelay = powerOnDelay;
 
 	auto&	mem = m_c64.getMemInterface ();
-	driver.install ( mem, videoSwitch, m_tune->c64Data () );
+	driver.install ( mem, videoSwitch );
 
 	m_irqOverhead = 0;
 	if ( tuneInfo->compatibility () < SidTuneInfo::COMPATIBILITY_R64 && tuneInfo->playAddr () != 0 )
@@ -208,21 +207,7 @@ bool Player::initialise ()
 
 	m_startTime = m_c64.getTimeMs ();
 
-	SaveState::captureReference ( *this );
-
 	return true;
-}
-//-----------------------------------------------------------------------------
-
-bool Player::saveState ( std::vector<uint8_t>& out )
-{
-	return SaveState::save ( *this, out );
-}
-//-----------------------------------------------------------------------------
-
-bool Player::restoreState ( std::span<const uint8_t> in )
-{
-	return SaveState::restore ( *this, in );
 }
 //-----------------------------------------------------------------------------
 

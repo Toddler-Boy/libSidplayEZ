@@ -21,8 +21,6 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
-namespace libsidplayfp { class SaveState; }
-
 namespace reSIDfp
 {
 
@@ -62,8 +60,6 @@ namespace reSIDfp
 */
 class ExternalFilter final
 {
-	friend class libsidplayfp::SaveState;
-
 public:
 	// Most cycles one step can cover
 	static constexpr unsigned	maxCycles = 8;
