@@ -418,20 +418,20 @@ public:
 				Vsum[ 0 ] = 0;
 
 			// Apply filter
-			const auto	lVhp = this->currentSummer[ this->currentResonance[ this->Vbp ] + this->Vlp + Vsum[ 1 ] ];
+			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
 			const auto	lVbp = hpIntegrator.solve ( lVhp );
 			const auto	lVlp = bpIntegrator.solve ( lVbp );
-			this->Vhp = lVhp;
-			this->Vbp = lVbp;
-			this->Vlp = lVlp;
+			this->Vhp = int ( lVhp );
+			this->Vbp = int ( lVbp );
+			this->Vlp = int ( lVlp );
 
 			// Mix filter outputs
 			{
 				int	VfltSum[ 2 ] = { 0, 0 };
 
-				VfltSum[ ( routing >> 4 ) & 1 ]  = lVlp;
-				VfltSum[ ( routing >> 5 ) & 1 ] += lVbp;
-				VfltSum[ ( routing >> 6 ) & 1 ] += lVhp;
+				VfltSum[ ( routing >> 4 ) & 1 ]  = this->Vlp;
+				VfltSum[ ( routing >> 5 ) & 1 ] += this->Vbp;
+				VfltSum[ ( routing >> 6 ) & 1 ] += this->Vhp;
 
 				Vsum[ 0 ] += ( VfltSum[ 1 ] * this->filterGain + this->filterOffset ) >> 12;
 			}

@@ -380,17 +380,17 @@ public:
 				Vsum[ 0 ] = 0;
 
 			// Apply filter (local copies prevent aliasing through this-> which forces memory reloads)
-			const auto	lVhp = this->currentSummer[ this->currentResonance[ this->Vbp ] + this->Vlp + Vsum[ 1 ] ];
+			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
 			const auto	lVbp = hpIntegrator.solve ( lVhp );
 			const auto	lVlp = bpIntegrator.solve ( lVbp );
-			this->Vhp = lVhp;
-			this->Vbp = lVbp;
-			this->Vlp = lVlp;
+			this->Vhp = int ( lVhp );
+			this->Vbp = int ( lVbp );
+			this->Vlp = int ( lVlp );
 
 			// Mix filter outputs
-			Vsum[ ( routing >> 4 ) & 1 ] += lVlp;
-			Vsum[ ( routing >> 5 ) & 1 ] += lVbp;
-			Vsum[ ( routing >> 6 ) & 1 ] += lVhp;
+			Vsum[ ( routing >> 4 ) & 1 ] += this->Vlp;
+			Vsum[ ( routing >> 5 ) & 1 ] += this->Vbp;
+			Vsum[ ( routing >> 6 ) & 1 ] += this->Vhp;
 
 			return this->currentVolume[ this->currentMixer[ Vsum[ 0 ] ] ];
 		}

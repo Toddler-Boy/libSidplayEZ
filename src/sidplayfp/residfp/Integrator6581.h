@@ -189,7 +189,7 @@ private:
 
 	const FilterModelConfig6581& fmc;
 
-	const uint16_t* const	opamp_rev;
+	const uint16_t* const	opamp_rev_biased;	// indexed by vc >> 15, the constant offset is in the pointer
 	const uint16_t* const	vcr_nVg;
 	const uint16_t* const	vcr_n_Ids_biased;	// indexed by nVg - Vx, the constant part of kVgt - Vx is in the pointer
 
@@ -202,7 +202,7 @@ public:
 		, nVmin ( _fmc.getNVmin () )
 		, nVt_nVmin ( uint16_t ( _fmc.getNormalizedValue ( _fmc.getVth () ) + _fmc.getNVmin () ) )
 		, fmc ( _fmc )
-		, opamp_rev ( _fmc.getOpampRevPtr () )
+		, opamp_rev_biased ( _fmc.getOpampRevPtr () + ( 1 << 15 ) )
 		, vcr_nVg ( _fmc.getVcr_nVgPtr () )
 		, vcr_n_Ids_biased ( _fmc.getVcr_n_Ids_termPtr () + ( 1 << 15 ) - nVt_nVmin )
 	{
@@ -218,7 +218,8 @@ public:
 		nVddt_Vw_2 = ( ( nVddt - Vw ) * ( nVddt - Vw ) ) >> 1;
 	}
 
-	sidinline int solve ( int vi ) noexcept
+	// 64 bit from the lookups on, so nothing on the way to the result needs a conversion
+	sidinline int64_t solve ( int64_t vi ) noexcept
 	{
 		// Make sure Vgst>0 so we're not in subthreshold mode
 		assert ( vx < nVddt );
@@ -229,13 +230,13 @@ public:
 
 		// "Snake" voltages for triode mode calculation.
 		const unsigned int Vgst = nVddt - vx;
-		const unsigned int Vgdt = nVddt - vi;
+		const auto	Vgdt = unsigned ( nVddt - vi );
 
 		const unsigned int Vgst_2 = Vgst * Vgst;
 		const unsigned int Vgdt_2 = Vgdt * Vgdt;
 
 		// "Snake" current, scaled by (1/m)*2^13*m*2^16*m*2^16*2^-15 = m*2^30
-		const auto	n_I_snake = int ( int64_t ( nSnake ) * int ( Vgst_2 - Vgdt_2 ) >> 15 );
+		const auto	n_I_snake = int64_t ( nSnake ) * int ( Vgst_2 - Vgdt_2 ) >> 15;
 
 		// VCR gate voltage.       // Scaled by m*2^16
 		// Vg = Vddt - sqrt(((Vddt - Vw)^2 + Vgdt^2)/2)
@@ -267,19 +268,22 @@ public:
 			n = 1.0 + ( gamma / ( 2.0 * sqrt ( Vp + phi + 4.0 * fmc.getUt () ) ) );
 			assert ( ( n > 1.2 ) && ( n < 1.8 ) );
 		#else
-			const int n_I_vcr = ( int ( vcr_n_Ids_biased[ nVg_Vs ] ) - int ( vcr_n_Ids_biased[ nVg_Vd ] ) ) << 15;
+			const auto	n_I_vcr = ( int64_t ( vcr_n_Ids_biased[ nVg_Vs ] ) - int64_t ( vcr_n_Ids_biased[ nVg_Vd ] ) ) << 15;
 		#endif
 
 		// Change in capacitor charge.
-		vc += n_I_snake + n_I_vcr;
+		const auto	newVc = ( vc + n_I_snake ) + n_I_vcr;
 
 		// vx = g(vc)
-		const auto	tmp = ( unsigned ( vc ) + ( 1u << 30 ) ) >> 15;
-		assert ( tmp < ( 1 << 16 ) );
-		vx = opamp_rev[ tmp ];
+		const auto	tmp = newVc >> 15;
+		assert ( tmp >= -( 1 << 15 ) && tmp < ( 1 << 15 ) );
+		const auto	newVx = int64_t ( opamp_rev_biased[ tmp ] );
+
+		vc = int ( newVc );
+		vx = int ( newVx );
 
 		// Return vo
-		return vx - ( vc >> 14 );
+		return newVx - ( newVc >> 14 );
 	}
 };
 

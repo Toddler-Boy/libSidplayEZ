@@ -62,12 +62,12 @@ private:
 
 	const FilterModelConfig8580& fmc;
 
-	const uint16_t* const	opamp_rev;
+	const uint16_t* const	opamp_rev_biased;	// indexed by vc >> 15, the constant offset is in the pointer
 
 public:
 	Integrator8580 ( const FilterModelConfig8580& _fmc )
 		: fmc ( _fmc )
-		, opamp_rev ( _fmc.getOpampRevPtr () )
+		, opamp_rev_biased ( _fmc.getOpampRevPtr () + ( 1 << 15 ) )
 	{
 		setV ( 1.5 );
 	}
@@ -97,34 +97,32 @@ public:
 		nVgt = fmc.getNormalizedValue ( Vgt );
 	}
 
-	sidinline int solve ( int vi ) noexcept
+	// 64 bit throughout, so nothing on the way to the result needs a conversion
+	sidinline int64_t solve ( int64_t vi ) noexcept
 	{
 		// Make sure we're not in subthreshold mode
 		assert ( vx < nVgt );
 
 		// DAC voltages
-		const unsigned int Vgst = nVgt - vx;
-		const auto	diff = nVgt - vi;
-		const unsigned int Vgdt = unsigned ( diff ) & -unsigned ( diff > 0 );
-//		const unsigned int Vgdt = ( vi < nVgt ) ? nVgt - vi : 0;  // triode/saturation mode
-
-		const unsigned int Vgst_2 = Vgst * Vgst;
-		const unsigned int Vgdt_2 = Vgdt * Vgdt;
+		const auto	Vgst = int64_t ( nVgt ) - vx;
+		const auto	Vgdt = vi < nVgt ? nVgt - vi : 0;	// triode/saturation mode
 
 		// DAC current, scaled by (1/m)*2^13*m*2^16*m*2^16*2^-15 = m*2^30
-		const auto	n_I_dac = int ( int64_t ( n_dac ) * int ( Vgst_2 - Vgdt_2 ) >> 19 );
+		const auto	n_I_dac = n_dac * ( Vgst * Vgst - Vgdt * Vgdt ) >> 19;
 
 		// Change in capacitor charge.
-		vc += n_I_dac;
+		const auto	newVc = vc + n_I_dac;
 
 		// vx = g(vc)
-//		const auto	tmp = ( vc >> 15 ) + ( 1 << 15 );
-		const auto	tmp = ( unsigned ( vc ) + ( 1u << 30 ) ) >> 15;
-		assert ( tmp < ( 1 << 16 ) );
-		vx = opamp_rev[ tmp ];
+		const auto	tmp = newVc >> 15;
+		assert ( tmp >= -( 1 << 15 ) && tmp < ( 1 << 15 ) );
+		const auto	newVx = int64_t ( opamp_rev_biased[ tmp ] );
+
+		vc = int ( newVc );
+		vx = int ( newVx );
 
 		// Return vo
-		return vx - ( vc >> 14 );
+		return newVx - ( newVc >> 14 );
 	}
 };
 
