@@ -191,7 +191,7 @@ private:
 
 	const uint16_t* const	opamp_rev;
 	const uint16_t* const	vcr_nVg;
-	const uint16_t* const	vcr_n_Ids_term;
+	const uint16_t* const	vcr_n_Ids_biased;	// indexed by nVg - Vx, the constant part of kVgt - Vx is in the pointer
 
 public:
 	Integrator6581 ( const FilterModelConfig6581& _fmc )
@@ -204,7 +204,7 @@ public:
 		, fmc ( _fmc )
 		, opamp_rev ( _fmc.getOpampRevPtr () )
 		, vcr_nVg ( _fmc.getVcr_nVgPtr () )
-		, vcr_n_Ids_term ( _fmc.getVcr_n_Ids_termPtr () )
+		, vcr_n_Ids_biased ( _fmc.getVcr_n_Ids_termPtr () + ( 1 << 15 ) - nVt_nVmin )
 	{
 	}
 
@@ -239,25 +239,24 @@ public:
 
 		// VCR gate voltage.       // Scaled by m*2^16
 		// Vg = Vddt - sqrt(((Vddt - Vw)^2 + Vgdt^2)/2)
-		const auto	nVg = int ( vcr_nVg[ ( nVddt_Vw_2 + ( Vgdt_2 >> 1 ) ) >> 16 ] );
-
 		#ifdef SLOPE_FACTOR
-			const double nVp = static_cast<double>( nVg - nVt ) / n; // Pinch-off voltage
-			const int kVgt = static_cast<int>( nVp + 0.5 ) - nVmin;
+			const auto	nVgate = int ( vcr_nVg[ ( nVddt_Vw_2 + ( Vgdt_2 >> 1 ) ) >> 16 ] );
+			const double nVp = static_cast<double>( nVgate - nVt ) / n; // Pinch-off voltage
+			const auto	nVg = int64_t ( nVp + 0.5 ) + nVt;
 		#else
-			const int kVgt = nVg - nVt_nVmin;
+			const auto	nVg = int64_t ( vcr_nVg[ ( nVddt_Vw_2 + ( Vgdt_2 >> 1 ) ) >> 16 ] );
 		#endif
 
-		// VCR voltages for EKV model table lookup.
-		const int	kVgt_Vs = ( kVgt - vx ) + ( 1 << 15 );
-		assert ( ( kVgt_Vs >= 0 ) && ( kVgt_Vs < ( 1 << 16 ) ) );
-		const int	kVgt_Vd = kVgt_Vs + ( vx - vi );
-		assert ( ( kVgt_Vd >= 0 ) && ( kVgt_Vd < ( 1 << 16 ) ) );
+		// VCR voltages for EKV model table lookup, 64 bit so they index without a conversion
+		const auto	nVg_Vs = nVg - vx;
+		assert ( ( nVg_Vs - nVt_nVmin >= -( 1 << 15 ) ) && ( nVg_Vs - nVt_nVmin < ( 1 << 15 ) ) );
+		const auto	nVg_Vd = nVg - vi;
+		assert ( ( nVg_Vd - nVt_nVmin >= -( 1 << 15 ) ) && ( nVg_Vd - nVt_nVmin < ( 1 << 15 ) ) );
 
 		// VCR current, scaled by m*2^15*2^15 = m*2^30
 		#ifdef SLOPE_FACTOR
-			const auto	If = vcr_n_Ids_term[ kVgt_Vs ] << 15;
-			const auto	Ir = vcr_n_Ids_term[ kVgt_Vd ] << 15;
+			const auto	If = vcr_n_Ids_biased[ nVg_Vs ] << 15;
+			const auto	Ir = vcr_n_Ids_biased[ nVg_Vd ] << 15;
 			const double iVcr = static_cast<double>( If - Ir );
 			const int n_I_vcr = static_cast<int>( iVcr * n );
 
@@ -268,14 +267,14 @@ public:
 			n = 1.0 + ( gamma / ( 2.0 * sqrt ( Vp + phi + 4.0 * fmc.getUt () ) ) );
 			assert ( ( n > 1.2 ) && ( n < 1.8 ) );
 		#else
-			const int n_I_vcr = ( int ( vcr_n_Ids_term[ kVgt_Vs ] ) - int ( vcr_n_Ids_term[ kVgt_Vd ] ) ) << 15;
+			const int n_I_vcr = ( int ( vcr_n_Ids_biased[ nVg_Vs ] ) - int ( vcr_n_Ids_biased[ nVg_Vd ] ) ) << 15;
 		#endif
 
 		// Change in capacitor charge.
 		vc += n_I_snake + n_I_vcr;
 
 		// vx = g(vc)
-		const auto	tmp = ( vc + ( 1 << 30 ) ) >> 15;
+		const auto	tmp = ( unsigned ( vc ) + ( 1u << 30 ) ) >> 15;
 		assert ( tmp < ( 1 << 16 ) );
 		vx = opamp_rev[ tmp ];
 

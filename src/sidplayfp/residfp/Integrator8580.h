@@ -119,7 +119,7 @@ public:
 
 		// vx = g(vc)
 //		const auto	tmp = ( vc >> 15 ) + ( 1 << 15 );
-		const auto	tmp = ( vc + ( 1 << 30 ) ) >> 15;
+		const auto	tmp = ( unsigned ( vc ) + ( 1u << 30 ) ) >> 15;
 		assert ( tmp < ( 1 << 16 ) );
 		vx = opamp_rev[ tmp ];
 
