@@ -28,8 +28,41 @@ namespace reSIDfp
 
 //-----------------------------------------------------------------------------
 
+void EnvelopeGenerator::wakeUp () noexcept
+{
+	if ( ! resting )
+		return;
+
+	// The loop takes the rate counter's cycles, times the exponential counter's as long as that one runs
+	const auto	loop = ( period + 1 ) * ( counter_enabled ? exponential_counter_period : 1 );
+
+	const auto	left = unsigned ( restingCycles % loop );
+
+	resting = false;
+	restingCycles = 0;
+
+	// The output doesn't change, so one call takes them all
+	if ( left )
+		(void)clockSteady ( left );
+
+	resting = false;
+}
+//-----------------------------------------------------------------------------
+
+// The rate counter keeps its place, only the value it has to reach moves
+void EnvelopeGenerator::setRate ( const uint8_t value ) noexcept
+{
+	const auto	done = lfsrLength + period - stepsLeft;
+
+	period = ratePeriods[ value ];
+	stepsLeft = ( 2 * lfsrLength + period - done ) % lfsrLength;
+}
+//-----------------------------------------------------------------------------
+
 void EnvelopeGenerator::reset ()
 {
+	wakeUp ();
+
 	// counter is not changed on reset
 	envelope_pipeline = 0;
 
@@ -43,6 +76,7 @@ void EnvelopeGenerator::reset ()
 	gate = false;
 
 	resetLfsr = true;
+	pending = true;
 
 	exponential_counter = 0;
 	exponential_counter_period = 1;
@@ -50,7 +84,7 @@ void EnvelopeGenerator::reset ()
 
 	state = State::RELEASE;
 	counter_enabled = true;
-	rate = adsrtable[ release ];
+	setRate ( release );
 }
 //-----------------------------------------------------------------------------
 
@@ -61,7 +95,10 @@ void EnvelopeGenerator::writeCONTROL_REG ( uint8_t control )
 	if ( gate_next == gate )
 		return;
 
+	wakeUp ();
+
 	gate = gate_next;
+	pending = true;
 
 	// The rate counter is never reset, thus there will be a delay before the
 	// envelope counter starts counting up (attack) or down (release).
@@ -87,18 +124,22 @@ void EnvelopeGenerator::writeCONTROL_REG ( uint8_t control )
 
 void EnvelopeGenerator::writeATTACK_DECAY ( uint8_t attack_decay )
 {
+	wakeUp ();
+
 	attack = ( attack_decay >> 4 ) & 0x0f;
 	decay = attack_decay & 0x0f;
 
 	if ( state == State::ATTACK )
-		rate = adsrtable[ attack ];
+		setRate ( attack );
 	else if ( state == State::DECAY_SUSTAIN )
-		rate = adsrtable[ decay ];
+		setRate ( decay );
 }
 //-----------------------------------------------------------------------------
 
 void EnvelopeGenerator::writeSUSTAIN_RELEASE ( uint8_t sustain_release )
 {
+	wakeUp ();
+
 	// From the sustain levels it follows that both the low and high 4 bits
 	// of the envelope counter are compared to the 4-bit sustain value.
 	// This has been verified by sampling ENV3.
@@ -110,7 +151,7 @@ void EnvelopeGenerator::writeSUSTAIN_RELEASE ( uint8_t sustain_release )
 	release = sustain_release & 0x0f;
 
 	if ( state == State::RELEASE )
-		rate = adsrtable[ release ];
+		setRate ( release );
 }
 //-----------------------------------------------------------------------------
 

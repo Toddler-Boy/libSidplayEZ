@@ -133,7 +133,7 @@ namespace reSIDfp
 #include "Filter8580.h"
 
 #include "WaveformCalculator.h"
-#include "resample/TwoPassSincResampler.h"
+#include "resample/Resamplers.h"
 
 #include "../../EZ/config.h"
 
@@ -164,12 +164,12 @@ private:
 	std::vector<int16_t>	pulldownTable;
 
 	// Resampler used by audio generation code
-	TwoPassSincResampler<is6581 ? 3 : 5>	resampler;
+	StepResampler<is6581 ? 3 : 5>	resampler;
 
 	static constexpr int	numVoices = 3;
 
 	// The voices run every cycle, the filter and all after it once per this many, on their average
-	static constexpr unsigned	filterCycles = 8;
+	static constexpr unsigned	filterCycles = decltype ( resampler )::stepCycles;
 	static_assert ( filterCycles <= ExternalFilter::maxCycles );
 
 	// SID voices
@@ -781,6 +781,34 @@ public:
 	}
 
 	/**
+	* Clock the voices one cycle at a time, for when a voice changes the oscillator that
+	* ring modulates another one
+	*/
+	sidnoinline void clockEntangled ( const unsigned cycles, float& o1, float& o2, float& o3 ) noexcept
+	{
+		for ( auto i = 0u; i < cycles; ++i )
+		{
+			voice[ 0 ].clock ( 1, voice[ 2 ].waveformGenerator.getPhase (), o1 );
+
+			// This cycle's output may have changed the accumulator already
+			voice[ 1 ].clock ( 1, { voice[ 0 ].waveformGenerator.readAccumulator (), 0 }, o2 );
+			voice[ 2 ].clock ( 1, { voice[ 1 ].waveformGenerator.readAccumulator (), 0 }, o3 );
+		}
+	}
+
+	/**
+	* Without a register access in between, the filter takes whole steps only
+	*
+	* @return how many of the cycles to clock now, the others have to wait for more
+	*/
+	[[ nodiscard ]] sidinline unsigned wholeSteps ( const unsigned cycles ) const noexcept
+	{
+		const auto	missing = resampler.missingCycles ();
+
+		return cycles < missing ? 0 : cycles - ( cycles - missing ) % filterCycles;
+	}
+
+	/**
 	* Clock SID forward using chosen output sampling algorithm.
 	*
 	* @param cycles c64 clocks to clock
@@ -823,8 +851,9 @@ public:
 		auto	o2 = 0.0f;
 		auto	o3 = 0.0f;
 		auto	pending = 0u;
+		auto	stepLength = resampler.missingCycles ();
 
-		auto output = [ & ] () -> int
+		auto output = [ & ] () sidinline_lambda -> int
 		{
 			static constexpr float	scale[] = { 0.0f, 1.0f, 1.0f / 2, 1.0f / 3, 1.0f / 4, 1.0f / 5, 1.0f / 6, 1.0f / 7, 1.0f / 8 };
 
@@ -848,46 +877,62 @@ public:
 
 		auto    s = 0;
 
-		auto stepFilter = [ & ]
+		// A call here would keep the sums above in memory instead of registers
+		auto stepFilter = [ & ] () sidinline_lambda
 		{
 			const auto	out = output ();
 
-			for ( ; pending; --pending )
+			if ( resampler.input ( out, pending ) )
 			{
-				if ( resampler.input ( out ) ) [[ unlikely ]]
-				{
-					buf[ s ] = resampler.output ();
+				buf[ s ] = resampler.output ();
 
-					volRegBuf[ s ] = digi.capture ( lastpoke, voice, buf[ s ] );
+				volRegBuf[ s ] = digi.capture ( lastpoke, voice, buf[ s ] );
 
-					++s;
-				}
+				++s;
 			}
 
+			pending = 0;
+			stepLength = filterCycles;
 			o1 = o2 = o3 = 0.0f;
 		};
+
+		// A voice that ring modulates another one, but changes its own oscillator on the way: no
+		// voice can get ahead of the others then
+		auto ringModulates = [ this ] ( const int from, const int to ) sidinline_lambda
+		{
+			return voice[ to ].waveformGenerator.isRingModulated () && voice[ from ].waveformGenerator.isPullingDown ();
+		};
+
+		const auto	isEntangled = is6581 && ( ringModulates ( 2, 0 ) || ringModulates ( 0, 1 ) || ringModulates ( 1, 2 ) );
 
 		while ( cycles ) [[ likely ]]
 		{
 			if ( const auto delta_t = std::min ( nextVoiceSync, cycles ); delta_t > 0 ) [[ likely ]]
 			{
-				for ( auto i = 0u; i < delta_t; i++ ) [[ likely ]]
+				for ( auto left = delta_t; left; )
 				{
-					// clock waveform generators
-					voice[ 0 ].waveformGenerator.clock ();
-					voice[ 1 ].waveformGenerator.clock ();
-					voice[ 2 ].waveformGenerator.clock ();
+					// Up to the next filter step
+					const auto	run = std::min ( left, stepLength - pending );
 
-					// clock envelope generators
-					voice[ 0 ].envelopeGenerator.clock ();
-					voice[ 1 ].envelopeGenerator.clock ();
-					voice[ 2 ].envelopeGenerator.clock ();
+					if ( ! isEntangled ) [[ likely ]]
+					{
+						// Every voice can ring modulate the next one
+						const auto	phase1 = voice[ 0 ].waveformGenerator.getPhase ();
+						const auto	phase2 = voice[ 1 ].waveformGenerator.getPhase ();
 
-					o1 += voice[ 0 ].output ( voice[ 2 ].waveformGenerator );
-					o2 += voice[ 1 ].output ( voice[ 0 ].waveformGenerator );
-					o3 += voice[ 2 ].output ( voice[ 1 ].waveformGenerator );
+						voice[ 0 ].clock ( run, voice[ 2 ].waveformGenerator.getPhase (), o1 );
+						voice[ 1 ].clock ( run, phase1, o2 );
+						voice[ 2 ].clock ( run, phase2, o3 );
+					}
+					else
+					{
+						clockEntangled ( run, o1, o2, o3 );
+					}
 
-					if ( ++pending == filterCycles )
+					left -= run;
+					pending += run;
+
+					if ( pending == stepLength )
 						stepFilter ();
 				}
 

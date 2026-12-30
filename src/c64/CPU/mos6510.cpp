@@ -43,10 +43,18 @@ constexpr int interruptDelay = 2;
 
 //-----------------------------------------------------------------------------
 
-template<void( MOS6510::*Func )()>
-void StaticFuncWrapper ( MOS6510& self )
+/**
+* A cycle of an instruction. Goes straight on to the next one until another event is due,
+* a loop around it would have to return and call for every cycle. Not noexcept, the
+* jump doesn't compile with it
+*/
+template <void ( MOS6510::*Func )()>
+void MOS6510::runCycle ( MOS6510& self )
 {
 	( self.*Func )();
+
+	if ( self.rdy && self.eventScheduler.nextCycle () ) [[ likely ]]
+		sidmusttail return instrTable[ size_t ( self.cycleCount++ ) ].func ( self );
 }
 //-----------------------------------------------------------------------------
 
@@ -55,8 +63,7 @@ void StaticFuncWrapper ( MOS6510& self )
 */
 void MOS6510::eventWithoutSteals () noexcept
 {
-	const auto&	instr = instrTable[ cycleCount++ ];
-	( instr.func )( *this );
+	instrTable[ size_t ( cycleCount++ ) ].func ( *this );
 	eventScheduler.schedule ( m_nosteal, 1 );
 }
 
@@ -65,10 +72,9 @@ void MOS6510::eventWithoutSteals () noexcept
 */
 void MOS6510::eventWithSteals () noexcept
 {
-	if ( instrTable[ cycleCount ].nosteal )
+	if ( instrTable[ size_t ( cycleCount ) ].nosteal )
 	{
-		const auto&	instr = instrTable[ cycleCount++ ];
-		( instr.func )( *this );
+		instrTable[ size_t ( cycleCount++ ) ].func ( *this );
 		eventScheduler.schedule ( m_steal, 1 );
 	}
 	else
@@ -606,9 +612,17 @@ void MOS6510::cli_instr () noexcept
 
 void MOS6510::jmp_instr () noexcept
 {
+	constexpr auto	jmpLength = 3;		// bytes and cycles
+
+	const auto	isLoop = Cycle_EffectiveAddress == uint16_t ( Register_ProgramCounter - jmpLength );
+
 	Register_ProgramCounter = Cycle_EffectiveAddress;
 
 	interruptsAndNextOpcode ();
+
+	// JMP to itself: nothing changes until an interrupt comes. Only reading the I/O area could do something
+	if ( isLoop && cycleCount == ( JMPw << 3 ) && interruptCycle == MOS6510::MAX && ( Cycle_EffectiveAddress & 0xf000 ) != 0xd000 )
+		eventScheduler.skipRounds ( jmpLength );
 }
 
 void MOS6510::pha_instr () noexcept
@@ -1403,8 +1417,6 @@ MOS6510::MOS6510 ( EventScheduler& scheduler, c64cpubus& bus )
 	, m_steal ( "CPU-steal", *this )
 	, clearInt ( "Remove IRQ", *this )
 {
-	buildInstructionTable ();
-
 	// Intialize Processor Registers
 	Register_Accumulator = 0;
 	Register_X = 0;
@@ -1418,8 +1430,10 @@ MOS6510::MOS6510 ( EventScheduler& scheduler, c64cpubus& bus )
 /**
 * Build up the processor instruction table.
 */
-void MOS6510::buildInstructionTable () noexcept
+constexpr MOS6510::InstructionTable MOS6510::buildInstructionTable () noexcept
 {
+	InstructionTable	table;
+
 	for ( auto i = 0u; i < 0x100; ++i )
 	{
 		/*
@@ -1448,7 +1462,7 @@ void MOS6510::buildInstructionTable () noexcept
 			case PHPn: case PLAn: case PLPn: case ROLn: case RORn:
 			case SECn: case SEDn: case SEIn: case TAXn:  case TAYn:
 			case TSXn: case TXAn: case TXSn: case TYAn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayFetch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayFetch>;
 				break;
 
 			// Immediate and Relative Addressing Mode Handler
@@ -1457,7 +1471,7 @@ void MOS6510::buildInstructionTable () noexcept
 			case BRKn: case BVCr:  case BVSr:  case CMPb: case CPXb: case CPYb:
 			case EORb: case LDAb:  case LDXb:  case LDYb: case LXAb: case NOPb_:
 			case ORAb: case SBCb_: case SBXb:  case RTIn: case RTSn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchDataByte>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchDataByte>;
 				break;
 
 			// Zero Page Addressing Mode Handler - Read & RMW
@@ -1469,7 +1483,7 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case SAXz: case STAz: case STXz: case STYz:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
 				break;
 
 			// Zero Page with X Offset Addressing Mode Handler
@@ -1483,9 +1497,9 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case STAzx: case STYzx:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddrX>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddrX>;
 				// operates on 0 page in read mode. Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
 				break;
 
 				// Zero Page with Y Offset Addressing Mode Handler
@@ -1493,9 +1507,9 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case STXzy: case SAXzy:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddrY>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddrY>;
 				// operates on 0 page in read mode. Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
 				break;
 
 				// Absolute Addressing Mode Handler
@@ -1507,23 +1521,23 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case JMPw: case SAXa: case STAa: case STXa: case STYa:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddr>;
 				break;
 
 			case JSRw:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
 				break;
 
 				// Absolute With X Offset Addressing Mode Handler (Read)
 			case ADCax: case ANDax:  case CMPax: case EORax: case LDAax:
 			case LDYax: case NOPax_: case ORAax: case SBCax:
 				access = AccessMode::READ;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddrX2>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddrX2>;
 				// this cycle is skipped if the address is already correct.
 				// otherwise, it will be read and ignored.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 				// Absolute X (RMW; no page crossing handled, always reads before writing)
@@ -1533,18 +1547,18 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case SHYax: case STAax:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddrX>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddrX>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 				// Absolute With Y Offset Addressing Mode Handler (Read)
 			case ADCay: case ANDay: case CMPay: case EORay: case LASay:
 			case LAXay: case LDAay: case LDXay: case ORAay: case SBCay:
 				access = AccessMode::READ;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddrY2>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddrY2>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 				// Absolute Y (No page crossing handled)
@@ -1553,17 +1567,17 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case SHAay: case SHSay: case SHXay: case STAay:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddrY>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddrY>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 				// Absolute Indirect Addressing Mode Handler
 			case JMPi:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowPointer>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighPointer>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowEffAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowPointer>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighPointer>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighEffAddr>;
 				break;
 
 				// Indexed with X Preinc Addressing Mode Handler
@@ -1573,20 +1587,20 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case SAXix: case STAix:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowPointer>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowPointerX>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowEffAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowPointer>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowPointerX>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighEffAddr>;
 				break;
 
 				// Indexed with Y Postinc Addressing Mode Handler (Read)
 			case ADCiy: case ANDiy: case CMPiy: case EORiy: case LAXiy:
 			case LDAiy: case ORAiy: case SBCiy:
 				access = AccessMode::READ;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowPointer>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowEffAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighEffAddrY2>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowPointer>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighEffAddrY2>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 				// Indexed Y (No page crossing handled)
@@ -1595,10 +1609,10 @@ void MOS6510::buildInstructionTable () noexcept
 				access = AccessMode::READ;
 				[[ fallthrough ]];
 			case SHAiy: case STAiy:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowPointer>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchLowEffAddr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighEffAddrY>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::throwAwayRead>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowPointer>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchLowEffAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighEffAddrY>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::throwAwayRead>;
 				break;
 
 			default:
@@ -1607,7 +1621,7 @@ void MOS6510::buildInstructionTable () noexcept
 		}
 
 		if ( access == AccessMode::READ )
-			instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchEffAddrDataByte>;
+			table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchEffAddrDataByte>;
 
 		//---------------------------------------------------------------------------------------
 		// Addressing Modes Finished, other cycles are instruction dependent
@@ -1616,143 +1630,143 @@ void MOS6510::buildInstructionTable () noexcept
 		{
 			case ADCz:  case ADCzx: case ADCa: case ADCax: case ADCay: case ADCix:
 			case ADCiy: case ADCb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::adc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::adc_instr>;
 				break;
 
 			case ANCb_:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::anc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::anc_instr>;
 				break;
 
 			case ANDz:  case ANDzx: case ANDa: case ANDax: case ANDay: case ANDix:
 			case ANDiy: case ANDb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::and_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::and_instr>;
 				break;
 
 			case ANEb: // Also known as XAA
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::ane_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::ane_instr>;
 				break;
 
 			case ARRb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::arr_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::arr_instr>;
 				break;
 
 			case ASLn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::asla_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::asla_instr>;
 				break;
 
 			case ASLz: case ASLzx: case ASLa: case ASLax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::asl_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::asl_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case ASRb: // Also known as ALR
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::alr_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::alr_instr>;
 				break;
 
 			case BCCr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bcc_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bcc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BCSr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bcs_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bcs_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BEQr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::beq_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::beq_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BITz: case BITa:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bit_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bit_instr>;
 				break;
 
 			case BMIr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bmi_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bmi_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BNEr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bne_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bne_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BPLr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bpl_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bpl_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BRKn:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PushHighPC>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::brkPushLowPC>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PushSR>, true };
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::IRQLoRequest>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::IRQHiRequest>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fetchNextOpcode>;
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PushHighPC>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::brkPushLowPC>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PushSR>, true };
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::IRQLoRequest>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::IRQHiRequest>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fetchNextOpcode>;
 				break;
 
 			case BVCr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bvc_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bvc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case BVSr:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::bvs_instr>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::fix_branch>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::bvs_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::fix_branch>;
 				break;
 
 			case CLCn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::clc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::clc_instr>;
 				break;
 
 			case CLDn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::cld_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::cld_instr>;
 				break;
 
 			case CLIn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::cli_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::cli_instr>;
 				break;
 
 			case CLVn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::clv_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::clv_instr>;
 				break;
 
 			case CMPz:  case CMPzx: case CMPa: case CMPax: case CMPay: case CMPix:
 			case CMPiy: case CMPb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::cmp_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::cmp_instr>;
 				break;
 
 			case CPXz: case CPXa: case CPXb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::cpx_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::cpx_instr>;
 				break;
 
 			case CPYz: case CPYa: case CPYb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::cpy_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::cpy_instr>;
 				break;
 
 			case DCPz: case DCPzx: case DCPa: case DCPax: case DCPay: case DCPix:
 			case DCPiy: // Also known as DCM
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::dcm_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::dcm_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case DECz: case DECzx: case DECa: case DECax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::dec_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::dec_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case DEXn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::dex_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::dex_instr>;
 				break;
 
 			case DEYn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::dey_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::dey_instr>;
 				break;
 
 			case EORz:  case EORzx: case EORa: case EORax: case EORay: case EORix:
 			case EORiy: case EORb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::eor_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::eor_instr>;
 				break;
 #if 0
 				// HLT, also known as JAM
@@ -1760,66 +1774,66 @@ void MOS6510::buildInstructionTable () noexcept
 			case 0x62: case 0x72: case 0x92: case 0xb2: case 0xd2: case 0xf2:
 			case 0x02: case 0x12: case 0x22: case 0x32: case 0x42: case 0x52:
 			case 0x62: case 0x72: case 0x92: case 0xb2: case 0xd2: case 0xf2:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<hlt_instr>;
+				table[ buildCycle++ ].func = &runCycle<hlt_instr>;
 				break;
 #endif
 			case INCz: case INCzx: case INCa: case INCax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::inc_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::inc_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case INXn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::inx_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::inx_instr>;
 				break;
 
 			case INYn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::iny_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::iny_instr>;
 				break;
 
 			case ISBz: case ISBzx: case ISBa: case ISBax: case ISBay: case ISBix:
 			case ISBiy: // Also known as INS
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::ins_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::ins_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case JSRw:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PushHighPC>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PushLowPC>, true };
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::FetchHighAddr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PushHighPC>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PushLowPC>, true };
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::FetchHighAddr>;
 				[[ fallthrough ]];
 			case JMPw: case JMPi:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::jmp_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::jmp_instr>;
 				break;
 
 			case LASay:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::las_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::las_instr>;
 				break;
 
 			case LAXz: case LAXzy: case LAXa: case LAXay: case LAXix: case LAXiy:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::lax_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::lax_instr>;
 				break;
 
 			case LDAz:  case LDAzx: case LDAa: case LDAax: case LDAay: case LDAix:
 			case LDAiy: case LDAb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::lda_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::lda_instr>;
 				break;
 
 			case LDXz: case LDXzy: case LDXa: case LDXay: case LDXb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::ldx_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::ldx_instr>;
 				break;
 
 			case LDYz: case LDYzx: case LDYa: case LDYax: case LDYb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::ldy_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::ldy_instr>;
 				break;
 
 			case LSRn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::lsra_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::lsra_instr>;
 				break;
 
 			case LSRz: case LSRzx: case LSRa: case LSRax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::lsr_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::lsr_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case NOPn_: case NOPb_:
@@ -1829,173 +1843,173 @@ void MOS6510::buildInstructionTable () noexcept
 				break;
 
 			case LXAb: // Also known as OAL
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::oal_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::oal_instr>;
 				break;
 
 			case ORAz:  case ORAzx: case ORAa: case ORAax: case ORAay: case ORAix:
 			case ORAiy: case ORAb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::ora_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::ora_instr>;
 				break;
 
 			case PHAn:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::pha_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::pha_instr>, true };
 				break;
 
 			case PHPn:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PushSR>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PushSR>, true };
 				break;
 
 			case PLAn:
 				// should read the value at current stack register.
 				// Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::pla_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::pla_instr>;
 				break;
 
 			case PLPn:
 				// should read the value at current stack register.
 				// Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopSR>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopSR>;
 				break;
 
 			case RLAz: case RLAzx: case RLAix: case RLAa: case RLAax: case RLAay:
 			case RLAiy:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::rla_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::rla_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case ROLn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::rola_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::rola_instr>;
 				break;
 
 			case ROLz: case ROLzx: case ROLa: case ROLax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::rol_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::rol_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case RORn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::rora_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::rora_instr>;
 				break;
 
 			case RORz: case RORzx: case RORa: case RORax:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::ror_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::ror_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case RRAa: case RRAax: case RRAay: case RRAz: case RRAzx: case RRAix:
 			case RRAiy:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::rra_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::rra_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case RTIn:
 				// should read the value at current stack register.
 				// Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopSR>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopLowPC>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopHighPC>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::rti_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopSR>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopLowPC>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopHighPC>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::rti_instr>;
 				break;
 
 			case RTSn:
 				// should read the value at current stack register.
 				// Truly side-effect free.
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::WasteCycle>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopLowPC>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::PopHighPC>;
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::rts_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::WasteCycle>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopLowPC>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::PopHighPC>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::rts_instr>;
 				break;
 
 			case SAXz: case SAXzy: case SAXa: case SAXix: // Also known as AXS
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::axs_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::axs_instr>, true };
 				break;
 
 			case SBCz:  case SBCzx: case SBCa: case SBCax: case SBCay: case SBCix:
 			case SBCiy: case SBCb_:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::sbc_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::sbc_instr>;
 				break;
 
 			case SBXb:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::sbx_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::sbx_instr>;
 				break;
 
 			case SECn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::sec_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::sec_instr>;
 				break;
 
 			case SEDn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::sed_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::sed_instr>;
 				break;
 
 			case SEIn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::sei_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::sei_instr>;
 				break;
 
 			case SHAay: case SHAiy: // Also known as AXA
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::axa_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::axa_instr>, true };
 				break;
 
 			case SHSay: // Also known as TAS
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::shs_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::shs_instr>, true };
 				break;
 
 			case SHXay: // Also known as XAS
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::xas_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::xas_instr>, true };
 				break;
 
 			case SHYax: // Also known as SAY
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::say_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::say_instr>, true };
 				break;
 
 			case SLOz: case SLOzx: case SLOa: case SLOax: case SLOay: case SLOix:
 			case SLOiy: // Also known as ASO
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::aso_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::aso_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case SREz: case SREzx: case SREa: case SREax: case SREay: case SREix:
 			case SREiy: // Also known as LSE
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::lse_instr>, true };
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::PutEffAddrDataByte>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::lse_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::PutEffAddrDataByte>, true };
 				break;
 
 			case STAz: case STAzx: case STAa: case STAax: case STAay: case STAix:
 			case STAiy:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::sta_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::sta_instr>, true };
 				break;
 
 			case STXz: case STXzy: case STXa:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::stx_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::stx_instr>, true };
 				break;
 
 			case STYz: case STYzx: case STYa:
-				instrTable[ buildCycle++ ] = { &StaticFuncWrapper<&MOS6510::sty_instr>, true };
+				table[ buildCycle++ ] = { &runCycle<&MOS6510::sty_instr>, true };
 				break;
 
 			case TAXn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::tax_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::tax_instr>;
 				break;
 
 			case TAYn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::tay_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::tay_instr>;
 				break;
 
 			case TSXn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::tsx_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::tsx_instr>;
 				break;
 
 			case TXAn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::txa_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::txa_instr>;
 				break;
 
 			case TXSn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::txs_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::txs_instr>;
 				break;
 
 			case TYAn:
-				instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::tya_instr>;
+				table[ buildCycle++ ].func = &runCycle<&MOS6510::tya_instr>;
 				break;
 
 			default:
@@ -2007,12 +2021,16 @@ void MOS6510::buildInstructionTable () noexcept
 		// These are normally called HLT instructions. In the hardware, the
 		// CPU state machine locks up and will never recover.
 		if ( ! ( legalMode && legalInstr ) )
-			instrTable[ buildCycle++ ].func = &StaticFuncWrapper<&MOS6510::invalidOpcode>;
+			table[ buildCycle++ ].func = &runCycle<&MOS6510::invalidOpcode>;
 
 		// check for IRQ triggers or fetch next opcode...
-		instrTable[ buildCycle ].func = &StaticFuncWrapper<&MOS6510::interruptsAndNextOpcode>;
+		table[ buildCycle ].func = &runCycle<&MOS6510::interruptsAndNextOpcode>;
 	}
+
+	return table;
 }
+
+constinit const MOS6510::InstructionTable	MOS6510::instrTable = buildInstructionTable ();
 
 /**
 * Initialise CPU Emulation (Registers).

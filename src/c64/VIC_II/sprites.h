@@ -161,6 +161,14 @@ public:
 	}
 
     /**
+     * Would a whole line leave everything here as it is?
+     */
+	[[ nodiscard ]] sidinline bool areIdle () const noexcept
+	{
+		return ! enable && ! dma && std::ranges::equal ( mc, mc_base );
+	}
+
+    /**
      * Check if dma is active for sprites.
      *
      * @param val bitmask for selected sprites

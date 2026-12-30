@@ -120,7 +120,7 @@ bool Player::initialise ()
 	{
 		while ( iterations-- )
 		{
-			run ( 100 );
+			runEvents ( 100 );
 
 			m_mixer.clockChips ();
 			m_mixer.resetBufs ();
@@ -247,7 +247,7 @@ uint32_t Player::play ( std::span<float> bufferL, std::span<float> bufferR, std:
 	while ( m_mixer.notFinished () && ! m_c64.isJammed () )
 	{
 		if ( m_mixer.needsMoreSamples () )
-			run ( CYCLES );
+			m_c64.run ( CYCLES );
 
 		m_mixer.clockChips ();
 		m_mixer.doMix ();

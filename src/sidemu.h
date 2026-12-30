@@ -85,7 +85,7 @@ public:
 	}
 
 	/**
-	* Clock the SID chip
+	* Clock the SID chip, up to the last whole step of its filter
 	*/
 	virtual inline void clock () noexcept = 0;
 
@@ -191,13 +191,7 @@ public:
 		m_sid.write ( 0x18, volume );
 	}
 
-	sidinline void clock () noexcept override
-	{
-		const event_clock_t	cycles = eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - m_accessClk;
-		m_accessClk += cycles;
-
-		m_bufferpos += m_sid.clock ( (unsigned int)cycles, m_buffer + m_bufferpos, m_bufferDigi + m_bufferpos );
-	}
+	sidinline void clock () noexcept override	{	clock ( m_sid.wholeSteps ( passedCycles () ) );	}
 
 	void sampling ( float systemfreq, float outputfreq ) noexcept override
 	{
@@ -206,13 +200,13 @@ public:
 
 	[[ nodiscard ]] sidinline uint8_t read ( uint8_t addr ) noexcept override
 	{
-		clock ();
+		clock ( passedCycles () );
 		return m_sid.read ( addr );
 	}
 
 	sidinline void write ( uint8_t addr, uint8_t data ) noexcept override
 	{
-		clock ();
+		clock ( passedCycles () );
 		m_sid.write ( addr, data );
 	}
 
@@ -250,6 +244,14 @@ public:
 	[[ nodiscard ]] float getInternalEnvValue ( int voiceNo ) const noexcept override	{	return m_sid.getEnvLevel ( voiceNo );	}
 
 private:
+	[[ nodiscard ]] sidinline unsigned passedCycles () const noexcept	{	return unsigned ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - m_accessClk );	}
+
+	sidinline void clock ( const unsigned cycles ) noexcept
+	{
+		m_accessClk += cycles;
+		m_bufferpos += m_sid.clock ( cycles, m_buffer + m_bufferpos, m_bufferDigi + m_bufferpos );
+	}
+
 	reSIDfp::SID<FLT>		m_sid;
 };
 //-----------------------------------------------------------------------------

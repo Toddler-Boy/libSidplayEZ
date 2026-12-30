@@ -208,6 +208,9 @@ public:
 	// Output with no charge on the capacitor, where input = output and no current flows
 	[[ nodiscard ]] int getRestingPoint () const noexcept { return opamp_rev_biased[ 0 ]; }
 
+	// No current flows with this input, however long and for any cutoff
+	[[ nodiscard ]] sidinline bool isAtRest ( const int64_t vi ) const noexcept { return vi == vx; }
+
 	sidinline void refreshSnakeFactor () noexcept
 	{
 		nSnake = fmc.getNormalizedCurrentFactor<13> ( wlSnake );

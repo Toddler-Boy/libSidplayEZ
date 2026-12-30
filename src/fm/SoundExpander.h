@@ -24,7 +24,7 @@
 
 #include "../c64/Banks/Bank.h"
 #include "../EventScheduler.h"
-#include "../sidplayfp/residfp/resample/TwoPassSincResampler.h"
+#include "../sidplayfp/residfp/resample/Resamplers.h"
 
 namespace libsidplayfp
 {

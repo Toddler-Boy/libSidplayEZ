@@ -21,6 +21,8 @@
  *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <algorithm>
+
 #include "Event.h"
 
 #include "EZ/config.h"
@@ -63,6 +65,9 @@ private:
 
 	// EventScheduler's current clock.
 	event_clock_t currentTime = 0;
+
+	// Where run () ends, 0 outside of it
+	event_clock_t runEnd = 0;
 
 	/**
 	* Scan the event queue and schedule event for execution.
@@ -152,6 +157,57 @@ public:
 		firstEvent = firstEvent->next;
 		currentTime = event.triggerTime;
 		event.event ();
+	}
+
+	/**
+	* Fire the events of that many cycles.
+	*/
+	sidinline void run ( const unsigned int cycles ) noexcept
+	{
+		runEnd = currentTime + 2 * event_clock_t ( cycles );
+
+		while ( firstEvent->triggerTime < runEnd )
+			clock ();
+
+		currentTime = runEnd;
+		runEnd = 0;
+	}
+
+	/**
+	* May events that change nothing be left out? The start-up counts them, so not there.
+	*/
+	[[ nodiscard ]] sidinline bool canSkip () const noexcept { return runEnd != 0; }
+
+	/**
+	* Move on by a cycle, for an event that would only fire again then.
+	*
+	* @return false if something else comes first, the event has to be scheduled then
+	*/
+	[[ nodiscard ]] sidinline bool nextCycle () noexcept
+	{
+		const auto	next = currentTime + 2;
+
+		if ( next >= runEnd || next >= firstEvent->triggerTime )
+			return false;
+
+		currentTime = next;
+		return true;
+	}
+
+	/**
+	* Move on by as many rounds of a loop as fit in front of the next event.
+	*
+	* @param cycles the length of a round
+	*/
+	sidinline void skipRounds ( const unsigned int cycles ) noexcept
+	{
+		if ( ! canSkip () )
+			return;
+
+		const auto	round = 2 * event_clock_t ( cycles );
+		const auto	limit = std::min ( runEnd, firstEvent->triggerTime );
+
+		currentTime += ( limit - currentTime - 1 ) / round * round;
 	}
 
 	/**

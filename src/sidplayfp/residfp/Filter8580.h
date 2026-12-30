@@ -380,12 +380,19 @@ public:
 				Vsum[ 0 ] = 0;
 
 			// Apply filter (local copies prevent aliasing through this-> which forces memory reloads)
-			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
-			const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
-			const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
-			this->Vhp = int ( lVhp );
-			this->Vbp = int ( lVbp );
-			this->Vlp = int ( lVlp );
+			if ( ! this->settled )
+			{
+				const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
+				const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
+				const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
+
+				if ( ! ( routing & 0x0F ) )
+					this->settled = lVbp == this->Vbp && lVlp == this->Vlp && hpIntegrator.isAtRest ( lVhp ) && bpIntegrator.isAtRest ( lVbp );
+
+				this->Vhp = int ( lVhp );
+				this->Vbp = int ( lVbp );
+				this->Vlp = int ( lVlp );
+			}
 
 			// Mix filter outputs
 			Vsum[ ( routing >> 4 ) & 1 ] += this->Vlp;

@@ -33,18 +33,20 @@
 namespace reSIDfp
 {
 
-void SincResampler::setup ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency ) noexcept
+void SincResampler::setup ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency, const bool heldInput ) noexcept
 {
 	reset ();
 
-	cyclesPerSample = int ( clockFrequency / samplingFrequency * 1024.0 );
+	cyclesPerSample = int ( std::lround ( clockFrequency / samplingFrequency * positionOne ) );
 
 	// 16 bits -> -96dB stopband attenuation.
 	constexpr auto	BITS = 16;
 	const auto	A = -20.0 * std::log10 ( 1.0 / ( 1 << BITS ) );
 
 	// A fraction of the bandwidth is allocated to the transition band, which we double because we design the filter to transition halfway at Nyquist
-	const auto	dw = ( 1.0 - 2.0 * highestAccurateFrequency / samplingFrequency ) * std::numbers::pi * 2.0;
+	// The slower side sets the band
+	const auto	bandFrequency = std::min ( clockFrequency, samplingFrequency );
+	const auto	dw = ( 1.0 - 2.0 * highestAccurateFrequency / bandFrequency ) * std::numbers::pi * 2.0;
 
 	constexpr auto I0 = [] ( double x )
 	{
@@ -81,7 +83,7 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 	// http://www.mathworks.com/help/signal/ref/kaiserord.html
 	const auto	beta = 0.1102 * ( A - 8.7 );
 	const auto	I0beta = I0 ( beta );
-	const auto	cyclesPerSampleD = clockFrequency / samplingFrequency;
+	const auto	cyclesPerSampleD = clockFrequency / bandFrequency;
 	const auto	r_cyclesPerSampleD = 1.0 / cyclesPerSampleD;
 
 	{
@@ -97,8 +99,14 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 		// x = 0).
 		firN = int ( ( N * cyclesPerSampleD ) + 1 ) | 1;
 
+		// Room for the neighbors the roll-off mixes in
+		if ( heldInput )
+			firN += 2;
+
 		// Check whether the sample ring buffer would overflow.
 		assert ( firN < RINGSIZE );
+
+		rowLength = ( firN + kernelStep - 1 ) / kernelStep * kernelStep;
 
 		// Error is bounded by err < 1.234 / L^2, so L = sqrt(1.234 / (2^-16)) = sqrt(1.234 * 2^16).
 		firRES = int ( std::ceil ( std::sqrt ( 1.234 * ( 1 << BITS ) ) * r_cyclesPerSampleD ) );
@@ -109,7 +117,7 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 	}
 
 	// Allocate memory for FIR table
-	firTable.resize ( firRES * firN );
+	firTable.assign ( size_t ( firRES ) * size_t ( rowLength ), 0 );
 
 	// The cutoff frequency is midway through the transition band, in effect the same as Nyquist
 	constexpr auto	wc = std::numbers::pi;
@@ -121,31 +129,49 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 	const auto	tmp = firN / 2;
 	const auto	firN_2 = double ( tmp );
 
-	auto	dst = firTable.data ();
+	// A held input rolls off as sin(x)/x. Mixing in both neighbors does the same, set
+	// to meet it at the end of the passband
+	auto	neighbor = 0.0;
+	if ( heldInput )
+	{
+		const auto	x = std::numbers::pi * highestAccurateFrequency / clockFrequency;
+		neighbor = ( 1.0 - std::sin ( x ) / x ) / ( 2.0 * ( 1.0 - std::cos ( 2.0 * x ) ) );
+	}
+
+	const auto	halfWindow = heldInput ? firN_2 - 1.0 : firN_2;
+
+	auto windowedSinc = [ & ] ( const double x )
+	{
+		const auto	xt = x / halfWindow;
+		const auto	kaiserXt = std::fabs ( xt ) < 1.0 ? I0 ( beta * std::sqrt ( 1. - xt * xt ) ) / I0beta : 0.0;
+
+		const auto	wt = wc * x * r_cyclesPerSampleD;
+		const auto	sincWt = std::fabs ( wt ) >= 1e-8 ? std::sin ( wt ) / wt : 1.0;
+
+		return sincWt * kaiserXt;
+	};
+
 	for ( auto i = 0; i < firRES; i++ )
 	{
+		const auto	row = firTable.data () + i * rowLength;
 		const auto	jPhase = double ( i ) / firRES + firN_2;
 
 		for ( auto j = 0; j < firN; j++ )
 		{
 			const auto	x = j - jPhase;
 
-			const auto	xt = x / firN_2;
-			const auto	kaiserXt = std::fabs ( xt ) < 1.0 ? I0 ( beta * std::sqrt ( 1. - xt * xt ) ) / I0beta : 0.0;
+			const auto	value = ( 1.0 - 2.0 * neighbor ) * windowedSinc ( x ) + neighbor * ( windowedSinc ( x - 1.0 ) + windowedSinc ( x + 1.0 ) );
 
-			const auto	wt = wc * x * r_cyclesPerSampleD;
-			const auto	sincWt = std::fabs ( wt ) >= 1e-8 ? std::sin ( wt ) / wt : 1.0;
-
-			*dst++ = int16_t ( scale * sincWt * kaiserXt );
+			row[ j ] = int16_t ( std::lround ( scale * value ) );
 		}
 	}
 }
 //-----------------------------------------------------------------------------
 
-void SincResampler::reset () noexcept
+void SincResampler::reset ( const int skippedInputs ) noexcept
 {
 	std::ranges::fill ( sample, 0 );
-	sampleOffset = 0;
+	sampleOffset = skippedInputs * positionOne;
 }
 //-----------------------------------------------------------------------------
 

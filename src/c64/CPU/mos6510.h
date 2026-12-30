@@ -21,6 +21,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <array>
 #include <cstdint>
 
 #include "../c64cpu.h"
@@ -115,8 +116,12 @@ private:
 	uint8_t Register_X;
 	uint8_t Register_Y;
 
-	/// Table of CPU opcode implementations
-	struct ProcessorCycle instrTable[ 0x101 << 3 ] = {};
+	/// Every opcode's cycles, 8 entries each
+	using InstructionTable = std::array<ProcessorCycle, 0x101 << 3>;
+	static const InstructionTable	instrTable;
+
+	template <void ( MOS6510::*Func )()>
+	static void runCycle ( MOS6510& self );
 
 	void eventWithoutSteals () noexcept;
 	void eventWithSteals () noexcept;
@@ -259,7 +264,7 @@ private:
 
 	sidinline bool checkInterrupts () const noexcept { return rstFlag || nmiFlag || ( irqAssertedOnPin && ! flags.getI () ); }
 
-	sidinline void buildInstructionTable () noexcept;
+	[[ nodiscard ]] static constexpr InstructionTable buildInstructionTable () noexcept;
 
 public:
 	MOS6510 ( EventScheduler& scheduler, c64cpubus& bus );

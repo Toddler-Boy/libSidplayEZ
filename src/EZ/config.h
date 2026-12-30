@@ -2,8 +2,14 @@
 
 #if defined(_MSC_VER) && !defined(__clang__) && !defined(__INTEL_COMPILER)
 	#define sidinline __forceinline
+	#define sidinline_lambda [[ msvc::forceinline ]]
+	#define sidnoinline __declspec(noinline)
+	#define sidmusttail
 #else
 	#define sidinline inline __attribute__((always_inline))
+	#define sidinline_lambda __attribute__((always_inline))		// goes behind the parameter list
+	#define sidnoinline __attribute__((noinline))				// keeps rare cases out of the hot loops
+	#define sidmusttail [[ clang::musttail ]]					// a jump in front of a return, never a call
 #endif
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 	#define SID_X86 1

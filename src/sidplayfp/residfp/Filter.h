@@ -64,6 +64,8 @@ protected:
 
 	int		voice3LeakIdx = 0;			// 1 = muted and not filtered (transistor leak only)
 
+	bool	settled = false;			// Nothing goes into the filter and nothing moves in there anymore
+
 	uint8_t	filterModeRouting = 0;		// bits = mute vce3, hp, bp, lp, fltE, flt3, flt2, flt1
 	uint8_t	sumFltResults[ 256 ];		// Precalculate all possible summers and filter mixers
 
@@ -171,10 +173,16 @@ public:
 	{
 		constexpr auto	mask = useFilter ? 0x0F : 0x00;
 
+		const auto	oldRouting = filterModeRouting;
+		const auto	oldResonance = currentResonance;
+
 		filterModeRouting = ( filterModeRouting & 0xF0 ) | ( res_filt & mask );
 
 		if constexpr ( useFilter )
 			currentResonance = resonance + ( ( res_filt >> 4 ) << 16 );
+
+		if ( filterModeRouting != oldRouting || currentResonance != oldResonance )
+			settled = false;
 
 		updateMixing ();
 	}

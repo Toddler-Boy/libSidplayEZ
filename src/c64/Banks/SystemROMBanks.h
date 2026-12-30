@@ -57,12 +57,12 @@ protected:
 	[[ nodiscard ]] uint8_t getVal ( uint16_t address ) const noexcept { return rom[ address & ( N - 1 ) ]; }
 	[[ nodiscard ]] uint16_t getVal16 ( uint16_t address ) noexcept { return get_little16 ( getPtr ( address ) ); }
 
+public:
 	/**
 	* Return pointer to memory address.
 	*/
 	[[ nodiscard ]] uint8_t* getPtr ( uint16_t address )		{ return &rom[ address & ( N - 1 ) ]; }
 
-public:
 	/**
 	* Copy content from source buffer.
 	*/

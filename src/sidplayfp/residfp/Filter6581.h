@@ -417,12 +417,19 @@ public:
 				Vsum[ 0 ] = 0;
 
 			// Apply filter
-			const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
-			const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
-			const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
-			this->Vhp = int ( lVhp );
-			this->Vbp = int ( lVbp );
-			this->Vlp = int ( lVlp );
+			if ( ! this->settled )
+			{
+				const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
+				const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
+				const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
+
+				if ( ! ( routing & 0x0F ) )
+					this->settled = lVbp == this->Vbp && lVlp == this->Vlp && hpIntegrator.isAtRest ( lVhp ) && bpIntegrator.isAtRest ( lVbp );
+
+				this->Vhp = int ( lVhp );
+				this->Vbp = int ( lVbp );
+				this->Vlp = int ( lVlp );
+			}
 
 			// Mix filter outputs, the offset belongs to them and not to the voices
 			if ( routing & 0x70 )
@@ -519,6 +526,8 @@ public:
 
 		if ( this->currentResonance )
 			this->currentResonance = this->resonance + resonanceIndex;
+
+		this->settled = false;
 	}
 
 	/**

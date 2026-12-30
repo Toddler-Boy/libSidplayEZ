@@ -195,6 +195,7 @@ public:
 	* Clock the emulation.
 	*/
 	sidinline void clock () noexcept { eventScheduler.clock (); }
+	sidinline void run ( const unsigned int cycles ) noexcept { eventScheduler.run ( cycles ); }
 
 	/**
 	* Check whether an illegal opcode has halted the CPU.

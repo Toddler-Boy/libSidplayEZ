@@ -34,7 +34,9 @@ template < bool is6581 >
 class Voice final
 {
 public:
-	WaveformGenerator<is6581>	waveformGenerator;
+	using Oscillator = WaveformGenerator<is6581>;
+
+	Oscillator					waveformGenerator;
 	EnvelopeGenerator			envelopeGenerator;
 
 private:
@@ -48,7 +50,7 @@ private:
 
 public:
 	/**
-	* Amplitude modulated waveform output.
+	* Clock several cycles and add up the amplitude modulated waveform output of each.
 	*
 	* The waveform DAC generates a voltage between
 	* 3.43-7 V for the 6581 and 4.5-5 V for the 8580
@@ -62,18 +64,32 @@ public:
 	* offset-centered around zero, the envelope scales it by 0..1, so the
 	* result spans roughly -0.5 .. 0.5
 	*
-	* @param ringModulator Ring-modulator for waveform
-	* @return the voice analog output
+	* @param cycles how many, up to 8
+	* @param ring the oscillator that ring modulates this voice, as it was before these cycles
+	* @param sum gets the voice's analog output added
 	*/
-	sidinline float output ( WaveformGenerator<is6581>& ringModulator ) noexcept
+	sidinline void clock ( const unsigned cycles, Oscillator::Phase ring, float& sum ) noexcept
 	{
-		const auto	wav = waveformGenerator.output ( ringModulator );
-		const auto	env = envelopeGenerator.output ();
+		for ( auto left = cycles; left; )
+		{
+			// DAC imperfections are emulated by using the digital output
+			// as an index into a DAC lookup table.
+			const auto	steady = envelopeGenerator.clockSteady ( left );
+			const auto	env = envLevel = envDAC[ envelopeGenerator.output () ];
 
-		// DAC imperfections are emulated by using the digital output
-		// as an index into a DAC lookup table.
-		envLevel = envDAC[ env ];
-		return wavDAC[ wav ] * envLevel;
+			const auto	dac = wavDAC;
+			auto		level = 0.0f;
+
+			waveformGenerator.clock ( steady, ring, env != 0.0f, [ & ] ( const unsigned int wav, const unsigned count ) sidinline_lambda
+			{
+				level += dac[ wav ] * float ( count );
+			} );
+
+			sum += level * env;
+
+			ring.clock ( steady );
+			left -= steady;
+		}
 	}
 
 	/**

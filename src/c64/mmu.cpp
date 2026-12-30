@@ -27,33 +27,28 @@
 namespace libsidplayfp
 {
 
-// Use static type to allow compiler to optimize virtual function call
-template<class BankType, BankType MMU::* Bank>
-uint8_t readBank ( MMU& self, uint16_t addr )
-{
-	return ( self.*Bank ).peek ( addr );
-}
-//-----------------------------------------------------------------------------
-
-uint8_t readIO ( MMU& self, uint16_t addr ) noexcept
-{
-	return self.ioBank->peek ( addr );
-}
-//-----------------------------------------------------------------------------
-
 MMU::MMU ( EventScheduler& scheduler, IOBank* _ioBank )
 	: eventScheduler ( scheduler )
 	, ioBank ( _ioBank )
 	, zeroRAMBank ( *this, ramBank )
 {
-	cpuReadMap[ 0 ] = &readBank<ZeroRAMBank, &MMU::zeroRAMBank>;
-	cpuWriteMap[ 0 ] = &zeroRAMBank;
+	for ( auto i = 0; i < 16; i++ )
+		cpuReadMap[ i ] = cpuWriteMap[ i ] = ramBank.ram + ( i << 12 );
+}
+//-----------------------------------------------------------------------------
 
-	for ( auto i = 1; i < 16; i++ )
-	{
-		cpuReadMap[ i ] = &readBank<SystemRAMBank, &MMU::ramBank>;
-		cpuWriteMap[ i ] = &ramBank;
-	}
+uint8_t MMU::readChip ( const uint16_t addr ) noexcept
+{
+	return isCpuPort ( addr ) ? zeroRAMBank.peek ( addr ) : ioBank->peek ( addr );
+}
+//-----------------------------------------------------------------------------
+
+void MMU::writeChip ( const uint16_t addr, const uint8_t data ) noexcept
+{
+	if ( isCpuPort ( addr ) )
+		zeroRAMBank.poke ( addr, data );
+	else
+		ioBank->poke ( addr, data );
 }
 //-----------------------------------------------------------------------------
 
@@ -69,19 +64,22 @@ void MMU::setCpuPort ( uint8_t state ) noexcept
 
 void MMU::updateMappingPHI2 () noexcept
 {
-	ReadFunc	readRAM = &readBank<SystemRAMBank, &MMU::ramBank>;
-	cpuReadMap[ 0xe ] = cpuReadMap[ 0xf ] = hiram ? &readBank<KernalRomBank, &MMU::kernalRomBank> : readRAM;
-	cpuReadMap[ 0xa ] = cpuReadMap[ 0xb ] = ( loram && hiram ) ? &readBank<BasicRomBank, &MMU::basicRomBank> : readRAM;
+	auto map = [ this ] ( const uint16_t addr, const uint8_t* rom ) { cpuReadMap[ addr >> 12 ] = rom ? rom : ramBank.ram + addr; };
+
+	const auto	hasBasic = loram && hiram;
+	map ( 0xa000, hasBasic ? basicRomBank.getPtr ( 0xa000 ) : nullptr );
+	map ( 0xb000, hasBasic ? basicRomBank.getPtr ( 0xb000 ) : nullptr );
+	map ( 0xe000, hiram ? kernalRomBank.getPtr ( 0xe000 ) : nullptr );
+	map ( 0xf000, hiram ? kernalRomBank.getPtr ( 0xf000 ) : nullptr );
 
 	if ( charen && ( loram || hiram ) )
 	{
-		cpuReadMap[ 0xd ] = &readIO;
-		cpuWriteMap[ 0xd ] = ioBank;
+		cpuReadMap[ 0xd ] = cpuWriteMap[ 0xd ] = nullptr;
 	}
 	else
 	{
-		cpuReadMap[ 0xd ] = ( ! charen && ( loram || hiram ) ) ? &readBank<CharacterRomBank, &MMU::characterRomBank> : readRAM;
-		cpuWriteMap[ 0xd ] = &ramBank;
+		map ( 0xd000, loram || hiram ? characterRomBank.getPtr ( 0xd000 ) : nullptr );
+		cpuWriteMap[ 0xd ] = ramBank.ram + 0xd000;
 	}
 }
 //-----------------------------------------------------------------------------

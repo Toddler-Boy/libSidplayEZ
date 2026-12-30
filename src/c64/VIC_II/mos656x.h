@@ -118,6 +118,9 @@ private:
 	/// masks for the IRQ flags
 	uint8_t irqMask;
 
+	/// Sleeping until the next line, because nothing happens in this one
+	bool isAsleep = false;
+
 	/// Light pen
 	Lightpen lp;
 
@@ -203,6 +206,15 @@ private:
 	* Get previous value of Y raster
 	*/
 	sidinline unsigned int oldRasterY () const noexcept {	return ( rasterY > 0 ? rasterY : maxRasters ) - 1;	}
+
+	/**
+	* Does nothing but the raster line change until the next line? Known once the line
+	* and, on the first one, the vertical blank are dealt with
+	*/
+	[[ nodiscard ]] sidinline bool isQuietLine () const noexcept
+	{
+		return lineCycle < 2 && ! vblanking && ! isBadLine && sprites.areIdle () && eventScheduler.canSkip ();
+	}
 
 	sidinline void sync () noexcept
 	{

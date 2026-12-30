@@ -22,6 +22,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
 #include <cstdint>
 
 #include "../../EZ/config.h"
@@ -52,11 +53,9 @@ private:
 	};
 
 private:
-	// XOR shift register for ADSR prescaling
-	unsigned int lfsr = 0x7fff;
-
-	// Comparison value (period) of the rate counter before next event
-	unsigned int rate = 0;
+	// Steps the rate counter still has to go, and all of them for the current rate
+	unsigned int stepsLeft = ratePeriods[ 0 ];
+	unsigned int period = ratePeriods[ 0 ];
 
 	/**
 	* During release mode, the SID approximates envelope decay via piecewise
@@ -91,6 +90,15 @@ private:
 	///
 	bool resetLfsr = false;
 
+	// Any of the pipelines, resetLfsr or a new exponential period is waiting
+	bool pending = true;
+
+	// The output stays as it is until the next register write
+	bool resting = false;
+
+	// Cycles that passed since then, for wakeUp () to catch up on
+	uint64_t restingCycles = 0;
+
 	/// The current digital value of envelope output
 	uint8_t envelope_counter = 0xaa;
 
@@ -110,35 +118,24 @@ private:
 	uint8_t env3 = 0;
 
 private:
+	// Steps the rate counter takes through all its values, one less than 2^15
+	static constexpr unsigned	lfsrLength = 0x7fff;
+
 	/**
-	* Lookup table to convert from attack, decay, or release value to rate
-	* counter period.
+	* Steps from the reset of the rate counter to its comparison value, for an attack,
+	* decay, or release value.
 	*
-	* The rate counter is a 15 bit register which is left shifted each cycle.
-	* When the counter reaches a specific comparison value,
-	* the envelope counter is incremented (attack) or decremented
-	* (decay/release) and the rate counter is reset.
+	* The chip shifts a 15 bit register each cycle and compares it with a fixed value per
+	* rate. It always takes the same way through its values, so counting the steps down
+	* does the same. When they are done, the envelope counter is incremented (attack) or
+	* decremented (decay/release) and the rate counter is reset.
 	*
 	* see [kevtris.org](http://blog.kevtris.org/?p=13)
 	*/
-	const unsigned int adsrtable[ 16 ] =
+	static constexpr unsigned	ratePeriods[ 16 ] =
 	{
-		0x007f,
-		0x3000,
-		0x1e00,
-		0x0660,
-		0x0182,
-		0x5573,
-		0x000e,
-		0x3805,
-		0x2424,
-		0x2220,
-		0x090c,
-		0x0ecd,
-		0x010e,
-		0x23f7,
-		0x5237,
-		0x64a8
+		8, 31, 62, 94, 148, 219, 266, 312,
+		391, 976, 1953, 3125, 3906, 11719, 19531, 31250
 	};
 
 private:
@@ -146,11 +143,30 @@ private:
 
 	sidinline void state_change () noexcept;
 
-public:
+	sidinline void clockPending () noexcept;
+
+	void setRate ( uint8_t value ) noexcept;
+
+	[[ nodiscard ]] sidinline bool canRest () const noexcept;
+
 	/**
-	* SID clocking.
+	* Has to come before anything changes the state
+	*/
+	void wakeUp () noexcept;
+
+	/**
+	* Clock a single cycle, not while resting
 	*/
 	sidinline void clock () noexcept;
+
+public:
+	/**
+	* Clock at least one cycle and as many more as the output stays the same.
+	*
+	* @param cycles the most to clock
+	* @return the cycles clocked
+	*/
+	[[ nodiscard ]] sidinline unsigned clockSteady ( unsigned cycles ) noexcept;
 
 	/**
 	* Get the Envelope Generator digital output.
@@ -199,6 +215,67 @@ sidinline void EnvelopeGenerator::clock () noexcept
 {
 	env3 = envelope_counter;
 
+	// Nothing but the rate counter runs in most cycles
+	if ( pending ) [[ unlikely ]]
+		clockPending ();
+
+	// ADSR delay bug.
+	// If the rate counter comparison value is set below the current value of the
+	// rate counter, the counter will continue counting up until it wraps around
+	// to zero at 2^15 = 0x8000, and then count rate_period - 1 before the
+	// envelope can constly be stepped.
+	// This has been verified by sampling ENV3.
+	if ( stepsLeft ) [[ likely ]]
+	{
+		--stepsLeft;
+	}
+	else [[ unlikely ]]
+	{
+		resetLfsr = true;
+		pending = true;
+	}
+}
+//-----------------------------------------------------------------------------
+
+sidinline unsigned EnvelopeGenerator::clockSteady ( const unsigned cycles ) noexcept
+{
+	if ( resting ) [[ likely ]]
+	{
+		env3 = envelope_counter;
+		restingCycles += cycles;
+		return cycles;
+	}
+
+	auto	done = 0u;
+
+	do
+	{
+		if ( pending || ! stepsLeft ) [[ unlikely ]]
+		{
+			// The next cycle steps the envelope counter
+			if ( envelope_pipeline == 1 && done )
+				break;
+
+			clock ();
+			++done;
+		}
+		else
+		{
+			const auto	quiet = std::min ( cycles - done, stepsLeft );
+
+			env3 = envelope_counter;
+			stepsLeft -= quiet;
+			done += quiet;
+		}
+	}
+	while ( done < cycles );
+
+	return done;
+}
+//-----------------------------------------------------------------------------
+
+sidinline void EnvelopeGenerator::clockPending () noexcept
+{
 	if ( new_exponential_counter_period > 0 ) [[ unlikely ]]
 	{
 		exponential_counter_period = new_exponential_counter_period;
@@ -220,7 +297,7 @@ sidinline void EnvelopeGenerator::clock () noexcept
 					state_pipeline = 3;
 				}
 			}
-			else if ( state == State::DECAY_SUSTAIN || state == State::RELEASE )
+			else
 			{
 				if ( --envelope_counter == 0x00 )
 					counter_enabled = false;
@@ -245,7 +322,7 @@ sidinline void EnvelopeGenerator::clock () noexcept
 	}
 	else if ( resetLfsr ) [[ unlikely ]]
 	{
-		lfsr = 0x7fff;
+		stepsLeft = period;
 		resetLfsr = false;
 
 		if ( state == State::ATTACK )
@@ -267,25 +344,22 @@ sidinline void EnvelopeGenerator::clock () noexcept
 		}
 	}
 
-	// ADSR delay bug.
-	// If the rate counter comparison value is set below the current value of the
-	// rate counter, the counter will continue counting up until it wraps around
-	// to zero at 2^15 = 0x8000, and then count rate_period - 1 before the
-	// envelope can constly be stepped.
-	// This has been verified by sampling ENV3.
+	pending = new_exponential_counter_period || state_pipeline || envelope_pipeline || exponential_pipeline || resetLfsr;
+	resting = canRest ();
+}
+//-----------------------------------------------------------------------------
 
-	// check to see if LFSR matches table value
-	if ( lfsr != rate ) [[ likely ]]
-	{
-		// it wasn't a match, clock the LFSR once
-		// by performing XOR on last 2 bits
-		const unsigned int feedback = ( ( lfsr << 14 ) ^ ( lfsr << 13 ) ) & 0x4000;
-		lfsr = ( lfsr >> 1 ) | feedback;
-	}
-	else [[ unlikely ]]
-	{
-		resetLfsr = true;
-	}
+/**
+* At zero or at the sustain level only the rate counter and the exponential counter
+* go on, in a loop that brings them back to where they are now
+*/
+sidinline bool EnvelopeGenerator::canRest () const noexcept
+{
+	if ( pending || state == State::ATTACK || stepsLeft > period )
+		return false;
+
+	return		! counter_enabled
+			||	( state == State::DECAY_SUSTAIN && envelope_counter == sustain && exponential_counter < exponential_counter_period );
 }
 //-----------------------------------------------------------------------------
 
@@ -338,13 +412,13 @@ sidinline void EnvelopeGenerator::state_change () noexcept
 			if ( state_pipeline == 1 )
 			{
 				// The decay rate is "accidentally" enabled during first cycle of attack phase
-				rate = adsrtable[ decay ];
+				setRate ( decay );
 			}
 			else if ( state_pipeline == 0 )
 			{
 				state = State::ATTACK;
 				// The attack rate is correctly enabled during second cycle of attack phase
-				rate = adsrtable[ attack ];
+				setRate ( attack );
 				counter_enabled = true;
 			}
 			break;
@@ -353,7 +427,7 @@ sidinline void EnvelopeGenerator::state_change () noexcept
 			if ( state_pipeline == 0 )
 			{
 				state = State::DECAY_SUSTAIN;
-				rate = adsrtable[ decay ];
+				setRate ( decay );
 			}
 			break;
 
@@ -362,7 +436,7 @@ sidinline void EnvelopeGenerator::state_change () noexcept
 				||	( state == State::DECAY_SUSTAIN	&&	state_pipeline == 1 ) )
 			{
 				state = State::RELEASE;
-				rate = adsrtable[ release ];
+				setRate ( release );
 			}
 			break;
 	}

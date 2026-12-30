@@ -50,14 +50,15 @@ private:
 	bool	hiram = false;
 	bool	charen = false;
 
-	friend uint8_t readIO ( MMU& self, uint16_t addr ) noexcept;
-	using ReadFunc = uint8_t ( * )( MMU& self, uint16_t addr );
+	/// The memory behind the CPU's reads and writes in 4k chunks, nullptr = the I/O area
+	const uint8_t*	cpuReadMap[ 16 ];
+	uint8_t*		cpuWriteMap[ 16 ];
 
-	/// CPU read memory mapping in 4k chunks
-	ReadFunc cpuReadMap[ 16 ];
+	// The CPU port at 0 and 1 isn't memory either
+	[[ nodiscard ]] static sidinline bool isCpuPort ( const uint16_t addr ) noexcept	{	return addr < 2;	}
 
-	/// CPU write memory mapping in 4k chunks
-	Bank* cpuWriteMap[ 16 ];
+	[[ nodiscard ]] uint8_t readChip ( uint16_t addr ) noexcept;
+	void writeChip ( uint16_t addr, uint8_t data ) noexcept;
 
 	/// IO region handler
 	IOBank* ioBank;
@@ -122,7 +123,13 @@ public:
 	* @param addr the address where to read from
 	* @return value at address
 	*/
-	sidinline uint8_t cpuRead ( uint16_t addr ) noexcept { return ( cpuReadMap[ addr >> 12 ] )( *this, addr ); }
+	sidinline uint8_t cpuRead ( uint16_t addr ) noexcept
+	{
+		if ( const auto memory = cpuReadMap[ addr >> 12 ]; memory && ! isCpuPort ( addr ) ) [[ likely ]]
+			return memory[ addr & 0xfff ];
+
+		return readChip ( addr );
+	}
 
 	/**
 	* Access memory as seen by CPU.
@@ -130,7 +137,13 @@ public:
 	* @param addr the address where to write
 	* @param data the value to write
 	*/
-	sidinline void cpuWrite ( uint16_t addr, uint8_t data ) noexcept { cpuWriteMap[ addr >> 12 ]->poke ( addr, data ); }
+	sidinline void cpuWrite ( uint16_t addr, uint8_t data ) noexcept
+	{
+		if ( const auto memory = cpuWriteMap[ addr >> 12 ]; memory && ! isCpuPort ( addr ) ) [[ likely ]]
+			memory[ addr & 0xfff ] = data;
+		else
+			writeChip ( addr, data );
+	}
 };
 
 }

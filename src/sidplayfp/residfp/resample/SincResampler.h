@@ -22,6 +22,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -75,111 +76,111 @@ private:
 	/// Filter length
 	int firN;
 
+	// Input samples per output sample and the position between two of them, in 1/positionOne
+	static constexpr int	positionBits = 20;
+	static constexpr int	positionOne = 1 << positionBits;
+
 	int cyclesPerSample = 0;
 
 	int sampleOffset = 0;
 
 	int outputValue = 0;
 
-	int32_t	sample[ RINGSIZE * 2 ];
+	// The kernels take that many values at once, the unused end of a table row is 0
+	static constexpr int	kernelStep = 16;
+
+	/// Filter length with the unused end
+	int rowLength = 0;
+
+	int16_t	sample[ RINGSIZE * 2 + kernelStep ] = {};
+
+	struct Phases
+	{
+		int	first;
+		int	second;
+	};
 
 	/**
-	* Convolution kernels: int32 samples * int16 sinc coefficients, int32 sum.
-	* All variants are bit-exact against the scalar loop (wrap-around integer
-	* addition is associative, and the low 32 bits of the products are identical),
-	* so the choice of kernel never changes the audio.
+	* Convolution kernels: two table rows at once, n is a multiple of kernelStep.
+	* All variants are bit-exact against the scalar loop, so the choice of kernel
+	* never changes the audio.
 	*/
 	//-----------------------------------------------------------------------------
-	static int convolveScalar ( const int32_t* __restrict__ a, const int16_t* __restrict__ b, const int n ) noexcept
+	static Phases convolveScalar ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
-		auto	out = 0;
+		auto	acc1 = 0;
+		auto	acc2 = 0;
 
-		[[ assume ( n > 0 ) ]];
 		for ( auto i = 0; i < n; ++i )
-			out += a[ i ] * b[ i ];
+		{
+			acc1 += a1[ i ] * b1[ i ];
+			acc2 += a2[ i ] * b2[ i ];
+		}
 
-		return out;
+		return { acc1, acc2 };
 	}
 
 #if SID_X86
-	static int convolveSSE4 ( const int32_t* __restrict__ a, const int16_t* __restrict__ b, const int n ) noexcept
+	static Phases convolveSSE4 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
-		auto	acc0 = _mm_setzero_si128 ();
 		auto	acc1 = _mm_setzero_si128 ();
+		auto	acc2 = _mm_setzero_si128 ();
 
-		auto	i = 0;
-		for ( ; i + 8 <= n; i += 8 )
+		auto load = [] ( const int16_t* p ) sidinline_lambda { return _mm_loadu_si128 ( (const __m128i*)p ); };
+
+		for ( auto i = 0; i < n; i += 8 )
 		{
-			const auto	b16 = _mm_loadu_si128 ( (const __m128i*)( b + i ) );
-			const auto	lo = _mm_cvtepi16_epi32 ( b16 );
-			const auto	hi = _mm_cvtepi16_epi32 ( _mm_srli_si128 ( b16, 8 ) );
-
-			acc0 = _mm_add_epi32 ( acc0, _mm_mullo_epi32 ( _mm_loadu_si128 ( (const __m128i*)( a + i ) ), lo ) );
-			acc1 = _mm_add_epi32 ( acc1, _mm_mullo_epi32 ( _mm_loadu_si128 ( (const __m128i*)( a + i + 4 ) ), hi ) );
+			acc1 = _mm_add_epi32 ( acc1, _mm_madd_epi16 ( load ( a1 + i ), load ( b1 + i ) ) );
+			acc2 = _mm_add_epi32 ( acc2, _mm_madd_epi16 ( load ( a2 + i ), load ( b2 + i ) ) );
 		}
 
-		acc0 = _mm_add_epi32 ( acc0, acc1 );
-		acc0 = _mm_add_epi32 ( acc0, _mm_shuffle_epi32 ( acc0, _MM_SHUFFLE ( 1, 0, 3, 2 ) ) );
-		acc0 = _mm_add_epi32 ( acc0, _mm_shuffle_epi32 ( acc0, _MM_SHUFFLE ( 2, 3, 0, 1 ) ) );
-		auto	out = _mm_cvtsi128_si32 ( acc0 );
+		const auto	sums = _mm_hadd_epi32 ( _mm_hadd_epi32 ( acc1, acc2 ), _mm_setzero_si128 () );
 
-		for ( ; i < n; ++i )
-			out += a[ i ] * b[ i ];
-
-		return out;
+		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
 	}
 
-	SIDR_TARGET_AVX2 static int convolveAVX2 ( const int32_t* __restrict__ a, const int16_t* __restrict__ b, const int n ) noexcept
+	SIDR_TARGET_AVX2 static Phases convolveAVX2 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
-		auto	acc0 = _mm256_setzero_si256 ();
 		auto	acc1 = _mm256_setzero_si256 ();
+		auto	acc2 = _mm256_setzero_si256 ();
 
-		auto	i = 0;
-		for ( ; i + 16 <= n; i += 16 )
+		for ( auto i = 0; i < n; i += 16 )
 		{
-			const auto	lo = _mm256_cvtepi16_epi32 ( _mm_loadu_si128 ( (const __m128i*)( b + i ) ) );
-			const auto	hi = _mm256_cvtepi16_epi32 ( _mm_loadu_si128 ( (const __m128i*)( b + i + 8 ) ) );
-
-			acc0 = _mm256_add_epi32 ( acc0, _mm256_mullo_epi32 ( _mm256_loadu_si256 ( (const __m256i*)( a + i ) ), lo ) );
-			acc1 = _mm256_add_epi32 ( acc1, _mm256_mullo_epi32 ( _mm256_loadu_si256 ( (const __m256i*)( a + i + 8 ) ), hi ) );
+			acc1 = _mm256_add_epi32 ( acc1, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a1 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b1 + i ) ) ) );
+			acc2 = _mm256_add_epi32 ( acc2, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a2 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b2 + i ) ) ) );
 		}
 
-		auto	acc = _mm_add_epi32 ( _mm256_castsi256_si128 ( _mm256_add_epi32 ( acc0, acc1 ) ),
-									  _mm256_extracti128_si256 ( _mm256_add_epi32 ( acc0, acc1 ), 1 ) );
-		acc = _mm_add_epi32 ( acc, _mm_shuffle_epi32 ( acc, _MM_SHUFFLE ( 1, 0, 3, 2 ) ) );
-		acc = _mm_add_epi32 ( acc, _mm_shuffle_epi32 ( acc, _MM_SHUFFLE ( 2, 3, 0, 1 ) ) );
-		auto	out = _mm_cvtsi128_si32 ( acc );
+		const auto	pairs = _mm256_hadd_epi32 ( acc1, acc2 );
+		const auto	halves = _mm_add_epi32 ( _mm256_castsi256_si128 ( pairs ), _mm256_extracti128_si256 ( pairs, 1 ) );
+		const auto	sums = _mm_hadd_epi32 ( halves, halves );
 
-		for ( ; i < n; ++i )
-			out += a[ i ] * b[ i ];
-
-		return out;
+		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
 	}
 #elif SID_NEON
-	static int convolveNEON ( const int32_t* __restrict__ a, const int16_t* __restrict__ b, const int n ) noexcept
+	static Phases convolveNEON ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
-		auto	acc0 = vdupq_n_s32 ( 0 );
 		auto	acc1 = vdupq_n_s32 ( 0 );
+		auto	acc2 = vdupq_n_s32 ( 0 );
 
-		auto	i = 0;
-		for ( ; i + 8 <= n; i += 8 )
+		auto add = [] ( const int32x4_t acc, const int16_t* a, const int16_t* b ) sidinline_lambda
 		{
-			const auto	b16 = vld1q_s16 ( b + i );
+			const auto	x = vld1q_s16 ( a );
+			const auto	y = vld1q_s16 ( b );
 
-			acc0 = vmlaq_s32 ( acc0, vld1q_s32 ( a + i ), vmovl_s16 ( vget_low_s16 ( b16 ) ) );
-			acc1 = vmlaq_s32 ( acc1, vld1q_s32 ( a + i + 4 ), vmovl_s16 ( vget_high_s16 ( b16 ) ) );
+			return vmlal_s16 ( vmlal_s16 ( acc, vget_low_s16 ( x ), vget_low_s16 ( y ) ), vget_high_s16 ( x ), vget_high_s16 ( y ) );
+		};
+
+		for ( auto i = 0; i < n; i += 8 )
+		{
+			acc1 = add ( acc1, a1 + i, b1 + i );
+			acc2 = add ( acc2, a2 + i, b2 + i );
 		}
 
-		auto	out = vaddvq_s32 ( vaddq_s32 ( acc0, acc1 ) );
-
-		for ( ; i < n; ++i )
-			out += a[ i ] * b[ i ];
-
-		return out;
+		return { vaddvq_s32 ( acc1 ), vaddvq_s32 ( acc2 ) };
 	}
 #endif
 
-	using ConvolveFn = int (*) ( const int32_t*, const int16_t*, int );
+	using ConvolveFn = Phases (*) ( const int16_t*, const int16_t*, const int16_t*, const int16_t*, int );
 
 	static ConvolveFn selectConvolve () noexcept
 	{
@@ -198,22 +199,22 @@ private:
 	sidinline int fir ( int subcycle ) noexcept
 	{
 		// Find the first of the nearest fir tables close to the phase
-		auto		firTableFirst = subcycle * firRES >> 10;
-		const auto	firTableOffset = ( subcycle * firRES ) & 0x3FF;
+		const auto	position = int64_t ( subcycle ) * firRES;
+		auto		firTableFirst = int ( position >> positionBits );
+		const auto	firTableOffset = int ( position >> ( positionBits - 10 ) ) & 0x3FF;
 
 		// Find firN most recent samples, plus one extra in case the FIR wraps
-		auto	sampleStart = sampleIndex - firN + RINGSIZE - 1;
-
-		const auto	v1 = ( convolve ( sample + sampleStart, firTable.data () + firTableFirst * firN, firN ) + ( 1 << 14 ) ) >> 15;
+		const auto	start1 = sample + sampleIndex - firN + RINGSIZE - 1;
+		const auto	row1 = firTable.data () + firTableFirst * rowLength;
 
 		// Use next FIR table, wrap around to first FIR table using previous sample
-		if ( ++firTableFirst == firRES ) [[ unlikely ]]
-		{
-			firTableFirst = 0;
-			++sampleStart;
-		}
+		const auto	isLast = ++firTableFirst == firRES;
+		const auto	start2 = start1 + ( isLast ? 1 : 0 );
+		const auto	row2 = isLast ? firTable.data () : row1 + rowLength;
 
-		const auto	v2 = ( convolve ( sample + sampleStart, firTable.data () + firTableFirst * firN, firN ) + ( 1 << 14 ) ) >> 15;
+		const auto	sums = convolve ( start1, row1, start2, row2, rowLength );
+		const auto	v1 = ( sums.first + ( 1 << 14 ) ) >> 15;
+		const auto	v2 = ( sums.second + ( 1 << 14 ) ) >> 15;
 
 		// Linear interpolation between the sinc tables yields good approximation for the exact value
 		return v1 + ( firTableOffset * ( v2 - v1 ) >> 10 );
@@ -234,31 +235,39 @@ public:
 	* @param clockFrequency System clock frequency at Hz
 	* @param samplingFrequency Desired output sampling rate
 	* @param highestAccurateFrequency passband frequency limit
+	* @param heldInput roll off the highs as if every input was held until the next one, like a DAC does
 	*/
-	void setup ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency ) noexcept;
+	void setup ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency, bool heldInput = false ) noexcept;
 
+	/**
+	* @param input a 16 bit sample, louder ones get clipped
+	* @return true if there is a new output sample
+	*/
 	[[ nodiscard ]] sidinline bool input ( const int input ) noexcept
 	{
 		auto	ready = false;
 
-		sample[ sampleIndex ] = sample[ sampleIndex + RINGSIZE ] = input;
+		sample[ sampleIndex ] = sample[ sampleIndex + RINGSIZE ] = int16_t ( std::clamp<int> ( input, INT16_MIN, INT16_MAX ) );
 		sampleIndex = ( sampleIndex + 1 ) & ( RINGSIZE - 1 );
 
-		if ( sampleOffset < 1024 ) [[ likely ]]
+		if ( sampleOffset < positionOne )
 		{
 			outputValue = fir ( sampleOffset );
 			ready = true;
 			sampleOffset += cyclesPerSample;
 		}
 
-		sampleOffset -= 1024;
+		sampleOffset -= positionOne;
 
 		return ready;
 	}
 
 	[[ nodiscard ]] sidinline int output () const noexcept { return outputValue; }
 
-	void reset () noexcept;
+	/**
+	* @param skippedInputs inputs to take before the first output sample
+	*/
+	void reset ( int skippedInputs = 0 ) noexcept;
 };
 
 } // namespace reSIDfp

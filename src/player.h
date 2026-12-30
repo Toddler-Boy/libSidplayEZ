@@ -77,7 +77,7 @@ private:
 
 	void sidParams ( double cpuFreq, int frequency );
 
-	sidinline void run ( unsigned int events )
+	sidinline void runEvents ( unsigned int events )
 	{
 		while ( events-- )
 			m_c64.clock ();

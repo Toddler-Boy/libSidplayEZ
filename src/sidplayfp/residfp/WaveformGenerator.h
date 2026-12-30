@@ -427,6 +427,55 @@ private:
 		no_noise_or_noise_output = no_noise | noise_output;
 	}
 
+	// The pulse level is defined as (accumulator >> 12) >= pw ? 0xfff : 0x000
+	[[ nodiscard ]] sidinline unsigned int pulseAt ( const unsigned int acc ) const noexcept	{	return -( ( acc >> 12 ) >= pw ) & 0xfff;	}
+
+	// The noise is triggered every time accumulator bit 19 rises
+	static constexpr auto	noisePeriod = 1u << 20;
+
+	[[ nodiscard ]] sidinline bool isNoiseTriggered ( const unsigned cycles ) const noexcept
+	{
+		const auto	position = accumulator + noisePeriod / 2;
+
+		return position / noisePeriod != ( position + freq * cycles ) / noisePeriod;
+	}
+
+	/**
+	* Clock the noise for several cycles, few enough for it to happen once at most. Not for
+	* the test bit, and not for noise that writes back into the register.
+	*
+	* @return for how many of the cycles the output from before still lasts
+	*/
+	sidinline unsigned clockShiftRegister ( const unsigned cycles ) noexcept
+	{
+		auto	shiftCycle = unsigned ( shift_pipeline );
+
+		if ( ! shiftCycle ) [[ likely ]]
+		{
+			if ( ! isNoiseTriggered ( cycles ) ) [[ likely ]]
+				return cycles;
+
+			const auto	missing = noisePeriod - ( accumulator + noisePeriod / 2 ) % noisePeriod;
+			shiftCycle = ( missing + freq - 1 ) / freq + 2;
+		}
+
+		const auto	cyclesLeft = int ( shiftCycle ) - int ( cycles );
+
+		if ( cyclesLeft < 2 && shift_pipeline != 1 )
+		{
+			// Start shift phase 1
+			test_or_reset = false;
+			shift_latch = shift_register;
+		}
+
+		shift_pipeline = std::max ( cyclesLeft, 0 );
+		if ( shift_pipeline )
+			return cycles;
+
+		shift_phase2 ( waveform, waveform );
+		return shiftCycle - 1;
+	}
+
 	sidinline void shiftregBitfade () noexcept
 	{
 		shift_register |= shift_register >> 1;
@@ -740,15 +789,15 @@ public:
 	/**
 	* 12-bit waveform output.
 	*
-	* @param ringModulator The oscillator ring-modulating current one.
+	* @param ringAccumulator accumulator of the oscillator ring-modulating the current one
 	* @return the waveform generator digital output
 	*/
-	[[ nodiscard ]] sidinline unsigned int output ( const WaveformGenerator& ringModulator ) noexcept
+	[[ nodiscard ]] sidinline unsigned int output ( const unsigned int ringAccumulator ) noexcept
 	{
 		// Set output value.
 		if ( waveform ) [[ likely ]]
 		{
-			const auto	ix = ( accumulator ^ ( ~ringModulator.accumulator & ring_msb_mask ) ) >> 12;
+			const auto	ix = ( accumulator ^ ( ~ringAccumulator & ring_msb_mask ) ) >> 12;
 
 			// The bit masks no_pulse and no_noise are used to achieve branch-free
 			// calculation of the output value.
@@ -805,22 +854,227 @@ public:
 			}
 		}
 
-		// The pulse level is defined as (accumulator >> 12) >= pw ? 0xfff : 0x000.
-		// The expression -((accumulator >> 12) >= pw) & 0xfff yields the same
-		// results without any branching (and thus without any pipeline stalls).
-		// NB! This expression relies on that the result of a boolean expression
-		// is either 0 or 1, and furthermore requires two's complement integer.
-		// A few more cycles may be saved by storing the pulse width left shifted
-		// 12 bits, and dropping the and with 0xfff (this is valid since pulse is
-		// used as a bit mask on 12 bit values), yielding the expression
-		// -(accumulator >= pw24). However this only results in negligible savings.
-
 		// The result of the pulse width compare is delayed one cycle.
 		// Push next pulse level into pulse level pipeline.
-//		pulse_output = ( ( accumulator >> 12 ) >= pw ) ? 0xfff : 0x000;
-		pulse_output = -( ( accumulator >> 12 ) >= pw ) & 0xfff;
+		pulse_output = pulseAt ( accumulator );
 
 		return waveform_output;
+	}
+
+	/**
+	* The accumulator as another voice sees it, it moves by the same step every cycle
+	*/
+	struct Phase final
+	{
+		unsigned int	accumulator;
+		unsigned int	step;
+
+		sidinline void clock ( const unsigned cycles ) noexcept	{	accumulator = ( accumulator + step * cycles ) & 0xffffff;	}
+	};
+
+	[[ nodiscard ]] sidinline Phase getPhase () const noexcept	{	return { accumulator, test ? 0 : freq };	}
+
+	/**
+	* Does the output depend on another oscillator? Only the triangle does
+	*/
+	[[ nodiscard ]] sidinline bool isRingModulated () const noexcept	{	return ring_msb_mask && ( waveform & 1 );	}
+
+	/**
+	* Can the output change the accumulator? Then it doesn't move by the same step anymore
+	*/
+	[[ nodiscard ]] sidinline bool isPullingDown () const noexcept
+	{
+		// A plain sawtooth can't pull a top bit down that isn't low already
+		return is6581 && msb_pulldown && ( pulldown || waveform > 8 );
+	}
+
+	/**
+	* Clock several cycles one by one, whatever happens in them
+	*/
+	sidnoinline void clockSingly ( const unsigned cycles, Phase ring, unsigned int* const levels ) noexcept
+	{
+		for ( auto i = 0u; i < cycles; ++i )
+		{
+			clock ();
+			ring.clock ( 1 );
+			levels[ i ] = output ( ring.accumulator );
+		}
+	}
+
+	/**
+	* Clock several cycles, few enough for the noise to be clocked once at most.
+	*
+	* @param cycles how many, up to 8
+	* @param ring the oscillator that ring modulates this one, as it was before these cycles
+	* @param isAudible false = nobody needs the output, only the state it leaves behind
+	* @param play gets every output level and the number of cycles it lasts
+	*/
+	template <typename Fn>
+	sidinline void clock ( const unsigned cycles, Phase ring, const bool isAudible, Fn&& play ) noexcept
+	{
+		const auto	isFading = ! waveform && floating_output_ttl && floating_output_ttl <= cycles;
+
+		// Only after a sync in the very cycle of the last trigger
+		const auto	isTriggeredTwice = shift_pipeline && isNoiseTriggered ( cycles );
+
+		// With the top bit low all the way there's nothing to pull down
+		const auto	isPulled = isPullingDown () && ( ( accumulator | ( accumulator + freq * cycles ) ) & 0x800000 );
+
+		if ( test || waveform > 8 || isPulled || isFading || isTriggeredTwice ) [[ unlikely ]]
+		{
+			unsigned int	levels[ 8 ];
+			clockSingly ( cycles, ring, levels );
+
+			for ( auto i = 0u; i < cycles; ++i )
+				play ( levels[ i ], 1u );
+			return;
+		}
+
+		const auto	oldNoise = noise_output;
+		const auto	noiseCycles = clockShiftRegister ( cycles );
+
+		// The first cycle takes what the pipelines hold, the second to last one fills them for the last
+		const auto	start = accumulator;
+		const auto	previous = ( start + freq * ( cycles - 1 ) ) & 0xffffff;
+		const auto	firstPulse = no_pulse | pulse_output;
+
+		accumulator = ( previous + freq ) & 0xffffff;
+		msb_rising = ~previous & accumulator & 0x800000;
+		pulse_output = pulseAt ( accumulator );
+
+		switch ( waveform )
+		{
+			case 0:
+				play ( waveform_output, cycles );
+
+				if ( floating_output_ttl )
+					floating_output_ttl -= cycles;
+				return;
+
+			case 4:
+			{
+				const auto	second = ( start + freq ) & 0xffffff;
+				const auto	lastPulse = cycles > 1 ? pulseAt ( previous ) : firstPulse;
+
+				if ( firstPulse == lastPulse && pulseAt ( second ) == lastPulse && second <= previous ) [[ likely ]]
+				{
+					// No edge in between, or a lone cycle
+					play ( lastPulse, cycles );
+				}
+				else
+				{
+					play ( firstPulse, 1u );
+
+					auto	acc = start;
+					for ( auto i = 1u; i < cycles; ++i )
+					{
+						acc = ( acc + freq ) & 0xffffff;
+						play ( pulseAt ( acc ), 1u );
+					}
+				}
+
+				waveform_output = osc3 = lastPulse;
+				return;
+			}
+
+			case 8:
+				play ( oldNoise, noiseCycles );
+
+				if ( noiseCycles < cycles )
+					play ( noise_output, cycles - noiseCycles );
+
+				waveform_output = osc3 = noise_output;
+				return;
+
+			default:
+				break;
+		}
+
+		// Triangle and sawtooth, alone or combined with a pulse
+		const auto	table = wave;
+		const auto	pull = pulldown;
+		const auto	step = freq;
+		const auto	ringMask = ring_msb_mask;
+
+		auto waveAt = [ table, ringMask ] ( const unsigned int acc, const unsigned int ringAcc ) sidinline_lambda
+		{
+			return (unsigned int)table[ ( acc ^ ( ~ringAcc & ringMask ) ) >> 12 ];
+		};
+
+		auto pulled = [ pull ] ( const unsigned int value ) sidinline_lambda	{	return pull ? (unsigned int)pull[ value ] : value;	};
+
+		if ( isAudible ) [[ likely ]]
+		{
+			auto	acc = start;
+
+			if ( no_pulse && ! ringMask ) [[ likely ]]
+			{
+				if ( ! pull ) [[ likely ]]
+					for ( auto i = 0u; i < cycles; ++i )
+					{
+						acc = ( acc + step ) & 0xffffff;
+						play ( (unsigned int)table[ acc >> 12 ], 1u );
+					}
+				else
+					for ( auto i = 0u; i < cycles; ++i )
+					{
+						acc = ( acc + step ) & 0xffffff;
+						play ( (unsigned int)pull[ table[ acc >> 12 ] ], 1u );
+					}
+			}
+			else if ( pull && ! ringMask )
+			{
+				auto	pulse = firstPulse;
+
+				for ( auto i = 0u; i < cycles; ++i )
+				{
+					acc = ( acc + step ) & 0xffffff;
+					play ( (unsigned int)pull[ (unsigned int)table[ acc >> 12 ] & pulse ], 1u );
+					pulse = pulseAt ( acc );
+				}
+			}
+			else
+			{
+				auto	pulse = firstPulse;
+				auto	modulator = ring;
+
+				for ( auto i = 0u; i < cycles; ++i )
+				{
+					acc = ( acc + step ) & 0xffffff;
+					modulator.clock ( 1 );
+
+					play ( pulled ( waveAt ( acc, modulator.accumulator ) & pulse ), 1u );
+
+					pulse = no_pulse | pulseAt ( acc );
+				}
+			}
+		}
+
+		// What the last cycle leaves behind
+		auto	lastPulse = firstPulse;
+		auto	lastTriSaw = tri_saw_pipeline;
+
+		if ( cycles > 1 )
+		{
+			ring.clock ( cycles - 1 );
+
+			lastPulse = no_pulse | pulseAt ( previous );
+			lastTriSaw = waveAt ( previous, ring.accumulator );
+		}
+		ring.clock ( 1 );
+
+		const auto	triSaw = waveAt ( accumulator, ring.accumulator );
+		waveform_output = pulled ( triSaw & lastPulse );
+
+		if constexpr ( is6581 )
+		{
+			osc3 = waveform_output;
+		}
+		else
+		{
+			osc3 = pulled ( lastTriSaw & lastPulse );
+			tri_saw_pipeline = triSaw;
+		}
 	}
 
 	/**

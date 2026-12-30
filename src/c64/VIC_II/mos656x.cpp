@@ -153,6 +153,10 @@ void MOS656X::write ( uint8_t addr, uint8_t data ) noexcept
 {
 	addr &= 0x3f;
 
+	// What this cycle did before the write still goes by the old values
+	if ( isAsleep )
+		sync ();
+
 	regs[ addr ] = data;
 
 	// Sync up timers
@@ -264,6 +268,8 @@ void MOS656X::event () noexcept
 
 	event_clock_t delay;
 
+	isAsleep = false;
+
 	if ( cycles )
 	{
 		// Update x raster
@@ -272,6 +278,12 @@ void MOS656X::event () noexcept
 		lineCycle %= cyclesPerLine;
 
 		delay = ( this->*clock )( );
+
+		if ( isQuietLine () )
+		{
+			delay = cyclesPerLine - lineCycle;
+			isAsleep = true;
+		}
 	}
 	else
 		delay = 1;
