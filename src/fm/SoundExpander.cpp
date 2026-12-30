@@ -99,10 +99,9 @@ void SoundExpander::clock () noexcept
 	auto		cycles = now - accessClock;
 	accessClock = now;
 
-	auto feed = [ this ] ( const int input )
+	auto feed = [ this ] ( const int input, const unsigned count )
 	{
-		if ( resampler.input ( input ) ) [[ unlikely ]]
-			buffer[ size_t ( bufferPos++ ) ] = resampler.output ();
+		resampler.input ( input, count, [ this ] { buffer[ size_t ( bufferPos++ ) ] = resampler.output (); } );
 	};
 
 	while ( cycles > 0 )
@@ -110,8 +109,7 @@ void SoundExpander::clock () noexcept
 		// The DAC holds its level until the next sample is due
 		const auto	held = std::min<event_clock_t> ( cycles, ( UINT32_MAX - samplePosition ) / samplesPerCycle );
 
-		for ( auto i = event_clock_t ( 0 ); i < held; ++i )
-			feed ( heldSample );
+		feed ( heldSample, unsigned ( held ) );
 
 		samplePosition += uint32_t ( held ) * samplesPerCycle;
 		cycles -= held;
@@ -123,7 +121,7 @@ void SoundExpander::clock () noexcept
 		samplePosition += samplesPerCycle;
 
 		const auto	next = nextSample ();
-		feed ( heldSample + int ( int64_t ( next - heldSample ) * samplePosition / samplesPerCycle ) );
+		feed ( heldSample + int ( int64_t ( next - heldSample ) * samplePosition / samplesPerCycle ), 1 );
 
 		heldSample = next;
 		--cycles;

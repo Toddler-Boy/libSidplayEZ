@@ -101,11 +101,12 @@ private:
 	};
 
 	/**
-	* Convolution kernels: two table rows at once, n is a multiple of kernelStep.
-	* All variants are bit-exact against the scalar loop, so the choice of kernel
+	* Convolution kernels: two table rows at once or only the first, n is a multiple of
+	* kernelStep. All variants are bit-exact against the scalar loop, so the choice of kernel
 	* never changes the audio.
 	*/
 	//-----------------------------------------------------------------------------
+	template <bool both>
 	static Phases convolveScalar ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
 		auto	acc1 = 0;
@@ -114,13 +115,15 @@ private:
 		for ( auto i = 0; i < n; ++i )
 		{
 			acc1 += a1[ i ] * b1[ i ];
-			acc2 += a2[ i ] * b2[ i ];
+			if constexpr ( both )
+				acc2 += a2[ i ] * b2[ i ];
 		}
 
 		return { acc1, acc2 };
 	}
 
 #if SID_X86
+	template <bool both>
 	static Phases convolveSSE4 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
 		auto	acc1 = _mm_setzero_si128 ();
@@ -131,7 +134,8 @@ private:
 		for ( auto i = 0; i < n; i += 8 )
 		{
 			acc1 = _mm_add_epi32 ( acc1, _mm_madd_epi16 ( load ( a1 + i ), load ( b1 + i ) ) );
-			acc2 = _mm_add_epi32 ( acc2, _mm_madd_epi16 ( load ( a2 + i ), load ( b2 + i ) ) );
+			if constexpr ( both )
+				acc2 = _mm_add_epi32 ( acc2, _mm_madd_epi16 ( load ( a2 + i ), load ( b2 + i ) ) );
 		}
 
 		const auto	sums = _mm_hadd_epi32 ( _mm_hadd_epi32 ( acc1, acc2 ), _mm_setzero_si128 () );
@@ -139,6 +143,7 @@ private:
 		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
 	}
 
+	template <bool both>
 	SIDR_TARGET_AVX2 static Phases convolveAVX2 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
 		auto	acc1 = _mm256_setzero_si256 ();
@@ -147,7 +152,8 @@ private:
 		for ( auto i = 0; i < n; i += 16 )
 		{
 			acc1 = _mm256_add_epi32 ( acc1, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a1 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b1 + i ) ) ) );
-			acc2 = _mm256_add_epi32 ( acc2, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a2 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b2 + i ) ) ) );
+			if constexpr ( both )
+				acc2 = _mm256_add_epi32 ( acc2, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a2 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b2 + i ) ) ) );
 		}
 
 		const auto	pairs = _mm256_hadd_epi32 ( acc1, acc2 );
@@ -157,6 +163,7 @@ private:
 		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
 	}
 #elif SID_NEON
+	template <bool both>
 	static Phases convolveNEON ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
 	{
 		auto	acc1 = vdupq_n_s32 ( 0 );
@@ -173,7 +180,8 @@ private:
 		for ( auto i = 0; i < n; i += 8 )
 		{
 			acc1 = add ( acc1, a1 + i, b1 + i );
-			acc2 = add ( acc2, a2 + i, b2 + i );
+			if constexpr ( both )
+				acc2 = add ( acc2, a2 + i, b2 + i );
 		}
 
 		return { vaddvq_s32 ( acc1 ), vaddvq_s32 ( acc2 ) };
@@ -182,18 +190,20 @@ private:
 
 	using ConvolveFn = Phases (*) ( const int16_t*, const int16_t*, const int16_t*, const int16_t*, int );
 
+	template <bool both>
 	static ConvolveFn selectConvolve () noexcept
 	{
 	#if SID_X86
-		return ( libsidplayEZ::simdLevel () >= libsidplayEZ::SIMD_AVX2 ) ? &convolveAVX2 : &convolveSSE4;
+		return ( libsidplayEZ::simdLevel () >= libsidplayEZ::SIMD_AVX2 ) ? &convolveAVX2<both> : &convolveSSE4<both>;
 	#elif SID_NEON
-		return &convolveNEON;
+		return &convolveNEON<both>;
 	#else
-		return &convolveScalar;
+		return &convolveScalar<both>;
 	#endif
 	}
 
-	static inline const ConvolveFn convolve = selectConvolve ();
+	static inline const ConvolveFn convolve = selectConvolve<true> ();
+	static inline const ConvolveFn convolveFirst = selectConvolve<false> ();
 
 	//-----------------------------------------------------------------------------
 	sidinline int fir ( int subcycle ) noexcept
@@ -206,6 +216,10 @@ private:
 		// Find firN most recent samples, plus one extra in case the FIR wraps
 		const auto	start1 = sample + sampleIndex - firN + RINGSIZE - 1;
 		const auto	row1 = firTable.data () + firTableFirst * rowLength;
+
+		// Exactly on a table, as always with a whole number of inputs per output
+		if ( ! firTableOffset )
+			return ( convolveFirst ( start1, row1, start1, row1, rowLength ).first + ( 1 << 14 ) ) >> 15;
 
 		// Use next FIR table, wrap around to first FIR table using previous sample
 		const auto	isLast = ++firTableFirst == firRES;
@@ -260,6 +274,52 @@ public:
 		sampleOffset -= positionOne;
 
 		return ready;
+	}
+
+	/**
+	* The same input several times in a row
+	*
+	* @param newOutput gets called whenever there is a new output sample
+	*/
+	template <typename Fn>
+	sidinline void inputHeld ( const int input, unsigned count, Fn&& newOutput ) noexcept
+	{
+		constexpr auto	blockSize = 8;
+
+		const auto	value = int16_t ( std::clamp<int> ( input, INT16_MIN, INT16_MAX ) );
+
+		while ( count )
+		{
+			// The inputs up to the next output, or as many as fit into a block
+			const auto	missing = unsigned ( sampleOffset >> positionBits ) + 1;
+			const auto	taken = std::min ( { count, missing, unsigned ( blockSize ) } );
+
+			// Always writes a whole block, what's too much lands on the oldest inputs
+			if ( sampleIndex + blockSize <= RINGSIZE ) [[ likely ]]
+			{
+				std::fill_n ( sample + sampleIndex, blockSize, value );
+				std::fill_n ( sample + sampleIndex + RINGSIZE, blockSize, value );
+			}
+			else
+			{
+				for ( auto i = 0u; i < taken; ++i )
+				{
+					const auto	index = ( sampleIndex + int ( i ) ) & ( RINGSIZE - 1 );
+					sample[ index ] = sample[ index + RINGSIZE ] = value;
+				}
+			}
+
+			sampleIndex = ( sampleIndex + int ( taken ) ) & ( RINGSIZE - 1 );
+			sampleOffset -= int ( taken ) * positionOne;
+			count -= taken;
+
+			if ( taken == missing )
+			{
+				outputValue = fir ( sampleOffset + positionOne );
+				sampleOffset += cyclesPerSample;
+				newOutput ();
+			}
+		}
 	}
 
 	[[ nodiscard ]] sidinline int output () const noexcept { return outputValue; }

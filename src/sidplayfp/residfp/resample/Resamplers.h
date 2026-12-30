@@ -148,9 +148,18 @@ public:
 		reset ();
 	}
 
-	[[ nodiscard ]] sidinline bool input ( const int sample ) noexcept
+	/**
+	* @param cycles how long the sample lasts
+	* @param newOutput gets called whenever there is a new output sample
+	*/
+	template <typename Fn>
+	sidinline void input ( const int sample, const unsigned cycles, Fn&& newOutput ) noexcept
 	{
-		return s1.input ( sample ) && s2.input ( s1.output () );
+		s1.inputHeld ( sample, cycles, [ & ] () sidinline_lambda
+		{
+			if ( s2.input ( s1.output () ) )
+				newOutput ();
+		} );
 	}
 
 	[[ nodiscard ]] sidinline int16_t output () const noexcept	{	return ResamplerSteps::softClip ( ( scaleFactor * s2.output () ) >> 1 );	}
