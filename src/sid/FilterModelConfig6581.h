@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2024 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -29,7 +29,7 @@
 #include "../config.h"
 #include "FilterModelConfig.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 class FilterModelConfig6581 final : public FilterModelConfig

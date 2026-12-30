@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -27,13 +27,13 @@
 #include <memory>
 #include <span>
 
-#include "../EventScheduler.h"
 #include "../c64/Bank.h"
+#include "../EventScheduler.h"
 #include "DigiCapture.h"
 #include "Model.h"
 #include "Settings.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 // A SID on the C64's bus. It runs whenever somebody accesses it, and collects its samples until the mixer takes them

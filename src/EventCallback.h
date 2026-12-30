@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2012-2014 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -23,7 +23,7 @@
 
 #include "Event.h"
 
-namespace libUltraSID
+namespace libUltra64
 {
 
 // An event that calls a member function

@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -27,7 +27,7 @@
 
 #include "ChipEmulation.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 std::unique_ptr<Chip> Chip::create ( const Model model, const bool hasFilter, EventScheduler& scheduler )

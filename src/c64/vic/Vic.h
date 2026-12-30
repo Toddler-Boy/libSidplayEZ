@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2020 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,11 +28,11 @@
 
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
-#include "../Bank.h"
+#include "../VideoChip.h"
 #include "Lightpen.h"
 #include "Sprites.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 class Machine;
@@ -41,29 +41,22 @@ class Machine;
 * The video chip without its picture: the raster counter, the interrupts, and the cycles in which it takes
 * the bus from the CPU
 */
-class Vic final : private Event, public Bank
+class Vic final : private Event, public VideoChip
 {
 public:
-	enum class Model : uint8_t
-	{
-		mos6567R56A,	// old NTSC
-		mos6567R8,		// NTSC-M
-		mos6569,		// PAL-B
-		mos6572,		// PAL-N
-		mos6573,		// PAL-M
-	};
-
 	Vic ( Machine& machine, EventScheduler& scheduler ) noexcept;
 
-	void setModel ( Model model ) noexcept;
-	void reset () noexcept;
+	void setModel ( Model model ) noexcept override;
+	void reset () noexcept override;
 
 	void poke ( const uint16_t address, const uint8_t value ) noexcept override	{	write ( address & 0x3F, value );	}
 	[[ nodiscard ]] uint8_t peek ( const uint16_t address ) noexcept override	{	return read ( address & 0x3F );		}
 
-	// The light pen's line goes low and high
-	void triggerLightpen () noexcept;
-	void clearLightpen () noexcept;
+	// Without a picture there's nothing to read
+	void setMemoryBank ( uint16_t ) noexcept override	{}
+
+	void triggerLightpen () noexcept override;
+	void clearLightpen () noexcept override;
 
 private:
 	// Does what's due in this cycle, returns how many there are until the next one with work

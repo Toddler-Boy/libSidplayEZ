@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -26,12 +26,12 @@
 #include <span>
 #include <vector>
 
-#include "tune/Info.h"
+#include "Channel.h"
 
-namespace libUltraSID::sid { class Chip; }
-namespace libUltraSID::fm { class SoundExpander; }
+namespace libUltra64::sid { class Chip; }
+namespace libUltra64::fm { class SoundExpander; }
 
-namespace libUltraSID
+namespace libUltra64
 {
 
 // Collects the samples of all chips and puts them where they belong
@@ -43,7 +43,7 @@ public:
 	void removeChips () noexcept;
 
 	// One per chip, or empty if the tune doesn't say where its chips belong
-	void setChannels ( std::vector<tune::Channel> newChannels ) noexcept	{	channels = std::move ( newChannels );	}
+	void setChannels ( std::vector<Channel> newChannels ) noexcept	{	channels = std::move ( newChannels );	}
 
 	// The FM chip against the SIDs, in dB
 	void setFmLevel ( float decibels ) noexcept;
@@ -73,7 +73,7 @@ public:
 
 private:
 	std::vector<sid::Chip*>		chips;
-	std::vector<tune::Channel>	channels;
+	std::vector<Channel>	channels;
 
 	fm::SoundExpander*	soundExpander = nullptr;
 	float				fmGain = 1.0f;
@@ -84,7 +84,7 @@ private:
 	std::span<const std::span<int8_t>>	digis;
 	size_t				position = 0;
 
-	[[ nodiscard ]] tune::Channel getChannel ( size_t chipNo ) const noexcept;
+	[[ nodiscard ]] Channel getChannel ( size_t chipNo ) const noexcept;
 
 	void mixDigis ( int count ) noexcept;
 	void mixSids ( int count ) noexcept;

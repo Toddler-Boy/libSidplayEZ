@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -32,7 +32,7 @@
 #include "fm/SoundExpander.h"
 #include "sid/Chip.h"
 
-namespace libUltraSID
+namespace libUltra64
 {
 
 static constexpr auto	fullScale = 1.0f / 32'768.0f;
@@ -120,12 +120,12 @@ void Mixer::mixDigis ( const int count ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-tune::Channel Mixer::getChannel ( const size_t chipNo ) const noexcept
+Channel Mixer::getChannel ( const size_t chipNo ) const noexcept
 {
 	if ( chipNo < channels.size () )
 		return channels[ chipNo ];
 
-	return chipNo == 0 ? tune::Channel::left : chipNo == 1 ? tune::Channel::right : tune::Channel::center;
+	return chipNo == 0 ? Channel::left : chipNo == 1 ? Channel::right : Channel::center;
 }
 //-----------------------------------------------------------------------------
 
@@ -166,12 +166,12 @@ void Mixer::mixSids ( const int count ) noexcept
 	for ( auto i = size_t ( 0 ); i < chips.size (); ++i )
 	{
 		const auto	channel = getChannel ( i );
-		const auto	gain = channel == tune::Channel::center ? centerGain : 1.0f;
+		const auto	gain = channel == Channel::center ? centerGain : 1.0f;
 
-		if ( channel != tune::Channel::right )
+		if ( channel != Channel::right )
 			addTo ( left, hasLeft, *chips[ i ], gain );
 
-		if ( channel != tune::Channel::left )
+		if ( channel != Channel::left )
 			addTo ( right, hasRight, *chips[ i ], gain );
 	}
 

@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2012-2021 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,7 +28,7 @@
 #include "../Endian.h"
 #include "cpu/Opcodes.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 template <size_t size>

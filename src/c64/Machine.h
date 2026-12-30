@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,19 +28,20 @@
 #include <vector>
 
 #include "../EventScheduler.h"
-#include "IoArea.h"
-#include "Mmu.h"
 #include "cia/Cia.h"
 #include "cpu/Cpu.h"
-#include "vic/Vic.h"
+#include "Controls.h"
+#include "IoArea.h"
+#include "Mmu.h"
+#include "VideoChip.h"
 
-namespace libUltraSID::sid { class Chip; }
-namespace libUltraSID::fm { class SoundExpander; }
+namespace libUltra64::sid { class Chip; }
+namespace libUltra64::fm { class SoundExpander; }
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
-// The C64 itself, everything but the chips that make the sound. Those get plugged in
+// The C64 itself, everything but the chips for the picture and the sound. Those get plugged in
 class Machine final
 {
 public:
@@ -61,6 +62,9 @@ public:
 	// Sets the CIAs' clocks to a random time at every reset, zero = always the same
 	void setTodPowerOnSeed ( uint32_t seed ) noexcept;
 
+	// Has to be there before the first reset
+	void setVideoChip ( VideoChip& chip ) noexcept;
+
 	// The first SID is all over its area, the others only take the 32 bytes at their address
 	void addSid ( sid::Chip& chip, uint16_t address );
 	void setSoundExpander ( fm::SoundExpander& expander ) noexcept;
@@ -79,27 +83,45 @@ public:
 	[[ nodiscard ]] double getClockFrequency () const noexcept			{	return clockFrequency;	}
 	[[ nodiscard ]] uint32_t getTimeMs () const noexcept				{	return uint32_t ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) * 1000 / clockFrequency );	}
 
+	//
+	// The keyboard and the joysticks, see Controls
+	//
+	void setKey ( Key key, bool isPressed ) noexcept;
+	void setJoystick ( int port, uint8_t pressed ) noexcept;
+	void pressRestore () noexcept										{	triggerNmi ();	}
+
 	// An illegal opcode has halted the CPU
 	[[ nodiscard ]] bool isJammed () const noexcept						{	return cpu.isJammed ();	}
 
 	// From the interrupt's start until it was acknowledged
 	[[ nodiscard ]] uint16_t getLastIrqCycles () const noexcept			{	return lastIrqCycles;	}
 
-private:
-	friend class Cia;
-	friend class Vic;
+	//
+	// What the chips signal
+	//
+	void setIrq ( bool state ) noexcept;
+	void triggerNmi () noexcept											{	cpu.triggerNmi ();	}
+	void setBusAvailable ( bool state ) noexcept;
+	void setLightpen ( bool isHigh ) noexcept;
+	void setVideoBank ( uint16_t address ) noexcept						{	videoChip->setMemoryBank ( address );	}
 
+	[[ nodiscard ]] const Controls& getControls () const noexcept		{	return controls;	}
+
+private:
 	EventScheduler	eventScheduler;
 
 	Cia		cia1;
 	Cia		cia2;
-	Vic		vic;
 
 	IoArea		ioArea;
 	Mmu			mmu;
 	ColorRam	colorRam;
 	OpenBus		openBus;
 	Cpu			cpu;
+	Controls	controls;
+
+	VideoChip*			videoChip = nullptr;
+	VideoChip::Model	videoModel = VideoChip::Model::mos6569;
 
 	std::vector<sid::Chip*>	sids;
 	std::array<std::unique_ptr<SidPage>, 16>	sidPages;
@@ -114,12 +136,6 @@ private:
 	event_clock_t	irqStart = 0;
 
 	void connectBanks () noexcept;
-
-	// What the chips signal
-	void setIrq ( bool state ) noexcept;
-	void triggerNmi () noexcept						{	cpu.triggerNmi ();	}
-	void setBusAvailable ( bool state ) noexcept;
-	void setLightpen ( bool isHigh ) noexcept;
 };
 //-----------------------------------------------------------------------------
 

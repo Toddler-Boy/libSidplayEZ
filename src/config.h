@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2023-2026 Michael Hartmann
 *
@@ -50,7 +50,7 @@
 	#define SID_NEON 1
 #endif
 
-namespace libUltraSID
+namespace libUltra64
 {
 
 // What the CPU can do, better ones are higher

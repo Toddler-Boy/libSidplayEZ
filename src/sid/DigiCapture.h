@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 *
@@ -26,7 +26,7 @@
 #include "../config.h"
 #include "DigiMode.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 template <bool> class Voice;

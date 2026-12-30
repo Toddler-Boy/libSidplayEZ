@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2021 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -27,29 +27,8 @@
 #include "../../Endian.h"
 #include "../Machine.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
-
-enum
-{
-	PRA,		// ports
-	PRB,
-	DDRA,
-	DDRB,
-	TAL,		// timers
-	TAH,
-	TBL,
-	TBH,
-	TOD_TEN,	// clock
-	TOD_SEC,
-	TOD_MIN,
-	TOD_HR,
-	SDR,		// serial port
-	ICR,		// interrupts
-	CRA,		// control
-	CRB
-};
-//-----------------------------------------------------------------------------
 
 Cia::Cia ( Machine& _machine, EventScheduler& scheduler, const bool _isFirst ) noexcept
 	: machine ( _machine )
@@ -104,7 +83,7 @@ uint8_t Cia::peek ( const uint16_t address ) noexcept
 //-----------------------------------------------------------------------------
 
 // The timers can show up on the port
-uint8_t Cia::readPortB () const noexcept
+uint8_t Cia::getPortB () const noexcept
 {
 	auto	value = uint8_t ( regs[ PRB ] | ~regs[ DDRB ] );
 
@@ -121,6 +100,26 @@ uint8_t Cia::readPortB () const noexcept
 }
 //-----------------------------------------------------------------------------
 
+Controls::Ports Cia::readControls () const noexcept
+{
+	return machine.getControls ().apply ( { getPortA (), getPortB () } );
+}
+//-----------------------------------------------------------------------------
+
+void Cia::controlsChanged () noexcept
+{
+	hasControls = machine.getControls ().areUsed ();
+	updateLightpen ();
+}
+//-----------------------------------------------------------------------------
+
+// It's connected to bit 4 of port B, the fire button of joystick 1
+void Cia::updateLightpen () noexcept
+{
+	machine.setLightpen ( ( ( hasControls ? readControls ().b : getPortB () ) & 0x10 ) != 0 );
+}
+//-----------------------------------------------------------------------------
+
 uint8_t Cia::read ( const uint8_t reg ) noexcept
 {
 	for ( auto timer : { &timerA, &timerB } )
@@ -131,8 +130,8 @@ uint8_t Cia::read ( const uint8_t reg ) noexcept
 
 	switch ( reg )
 	{
-		case PRA:		return uint8_t ( regs[ PRA ] | ~regs[ DDRA ] );
-		case PRB:		return readPortB ();
+		case PRA:		return hasControls ? readControls ().a : getPortA ();
+		case PRB:		return hasControls ? readControls ().b : getPortB ();
 		case TAL:		return lowByte ( timerA.getValue () );
 		case TAH:		return highByte ( timerA.getValue () );
 		case TBL:		return lowByte ( timerB.getValue () );
@@ -165,11 +164,20 @@ void Cia::write ( const uint8_t reg, const uint8_t value ) noexcept
 
 	switch ( reg )
 	{
+		case PRA:
+		case DDRA:
+			// The two lines for the video chip's memory are inverted. Port A only gets through to the light pen
+			// with a pressed key
+			if ( ! isFirst )
+				machine.setVideoBank ( uint16_t ( ( ~getPortA () & 3 ) << 14 ) );
+			else if ( hasControls )
+				updateLightpen ();
+			break;
+
 		case PRB:
 		case DDRB:
-			// The light pen is connected to bit 4
 			if ( isFirst )
-				machine.setLightpen ( ( uint8_t ( regs[ PRB ] | ~regs[ DDRB ] ) & 0x10 ) != 0 );
+				updateLightpen ();
 			break;
 
 		case TAL:		timerA.latchLow ( value );		break;

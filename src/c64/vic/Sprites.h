@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2014 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,7 +28,7 @@
 
 #include "../../config.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 // When the sprites need the bus. Every sprite has 63 bytes, MC counts them and MCBASE is where a line starts

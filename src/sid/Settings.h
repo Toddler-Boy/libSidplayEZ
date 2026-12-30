@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2023-2026 Michael Hartmann
 *
@@ -21,7 +21,7 @@
 
 #include <cstdint>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 enum class CombinedWaveforms : uint8_t	{	weak, average, strong	};

@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,32 +28,31 @@
 #include "../fm/SoundExpander.h"
 #include "../sid/Chip.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 struct ModelData
 {
-	double		colorBurst;		// Hz, the crystal runs at four times that
-	double		divider;		// from the crystal to the system clock
-	double		powerLine;		// Hz
-	Vic::Model	vicModel;
+	double				colorBurst;		// Hz, the crystal runs at four times that
+	double				divider;		// from the crystal to the system clock
+	double				powerLine;		// Hz
+	VideoChip::Model	videoModel;
 };
 
 // In the order of Machine::Model
 static constexpr ModelData	models[] =
 {
-	{	4'433'618.75,	18.0,	50.0,	Vic::Model::mos6569		},	// 283.75 * 15625 Hz + 25 Hz
-	{	3'579'545.455,	14.0,	60.0,	Vic::Model::mos6567R8	},	// 315 / 88 MHz
-	{	3'579'545.455,	14.0,	60.0,	Vic::Model::mos6567R56A	},
-	{	3'582'056.25,	14.0,	50.0,	Vic::Model::mos6572		},
-	{	3'575'611.49,	14.0,	50.0,	Vic::Model::mos6573		},
+	{	4'433'618.75,	18.0,	50.0,	VideoChip::Model::mos6569		},	// 283.75 * 15625 Hz + 25 Hz
+	{	3'579'545.455,	14.0,	60.0,	VideoChip::Model::mos6567R8	},	// 315 / 88 MHz
+	{	3'579'545.455,	14.0,	60.0,	VideoChip::Model::mos6567R56A	},
+	{	3'582'056.25,	14.0,	50.0,	VideoChip::Model::mos6572		},
+	{	3'575'611.49,	14.0,	50.0,	VideoChip::Model::mos6573		},
 };
 //-----------------------------------------------------------------------------
 
 Machine::Machine () noexcept
 	: cia1 ( *this, eventScheduler, true )
 	, cia2 ( *this, eventScheduler, false )
-	, vic ( *this, eventScheduler )
 	, mmu ( eventScheduler, ioArea )
 	, openBus ( mmu )
 	, cpu ( eventScheduler, mmu )
@@ -68,7 +67,10 @@ void Machine::setModel ( const Model model ) noexcept
 	const auto&	data = models[ size_t ( model ) ];
 
 	clockFrequency = data.colorBurst * 4.0 / data.divider;
-	vic.setModel ( data.vicModel );
+	videoModel = data.videoModel;
+
+	if ( videoChip )
+		videoChip->setModel ( videoModel );
 
 	const auto	powerLineCycles = unsigned ( clockFrequency / data.powerLine );
 	cia1.setPowerLineCycles ( powerLineCycles );
@@ -98,12 +100,22 @@ void Machine::connectBanks () noexcept
 			ioArea.setBank ( page, &bank );
 	};
 
-	connect ( 0x0, 0x3, vic );
+	connect ( 0x0, 0x3, videoChip ? static_cast<Bank&> ( *videoChip ) : openBus );
 	connect ( 0x4, 0x7, openBus );	// the SIDs
 	connect ( 0x8, 0xB, colorRam );
 	connect ( 0xC, 0xC, cia1 );
 	connect ( 0xD, 0xD, cia2 );
 	connect ( 0xE, 0xF, openBus );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setVideoChip ( VideoChip& chip ) noexcept
+{
+	videoChip = &chip;
+	videoChip->setModel ( videoModel );
+
+	for ( auto page = 0x0; page <= 0x3; ++page )
+		ioArea.setBank ( page, videoChip );
 }
 //-----------------------------------------------------------------------------
 
@@ -157,7 +169,7 @@ void Machine::reset () noexcept
 
 	cia1.reset ();
 	cia2.reset ();
-	vic.reset ();
+	videoChip->reset ();
 	colorRam.reset ();
 	mmu.reset ();
 
@@ -172,6 +184,20 @@ void Machine::reset () noexcept
 
 	lastIrqCycles = 0;
 	irqStart = 0;
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setKey ( const Key key, const bool isPressed ) noexcept
+{
+	controls.setKey ( key, isPressed );
+	cia1.controlsChanged ();
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setJoystick ( const int port, const uint8_t pressed ) noexcept
+{
+	controls.setJoystick ( port, pressed );
+	cia1.controlsChanged ();
 }
 //-----------------------------------------------------------------------------
 
@@ -206,9 +232,9 @@ void Machine::setBusAvailable ( const bool state ) noexcept
 void Machine::setLightpen ( const bool isHigh ) noexcept
 {
 	if ( isHigh )
-		vic.clearLightpen ();
+		videoChip->clearLightpen ();
 	else
-		vic.triggerLightpen ();
+		videoChip->triggerLightpen ();
 }
 //-----------------------------------------------------------------------------
 

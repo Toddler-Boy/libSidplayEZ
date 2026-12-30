@@ -1,46 +1,56 @@
-# libUltraSID
+# libUltra64
 
-The engine of [ultraSID](https://github.com/Toddler-Boy/ultraSID): plays music from the Commodore 64 the way the real machine does.
+A Commodore 64 as a library: the machine itself, and a player for its music. It's the engine of [ultraSID](https://github.com/Toddler-Boy/ultraSID).
 
-- A complete C64 around the music: 6510, both CIAs, VIC-II and memory, PAL and NTSC, every cycle at its time
+**The machine**
+- 6510, both CIAs, VIC-II and memory, every cycle at its time. PAL, NTSC, and the variants from South America
 - MOS 6581 and 8580, up to 15 of them, with the filters calculated from their circuits
-- No two 6581s sound alike: capacitors, filter curve, distortion, leakage and more can be set for every tune, even while it plays
+- No two 6581s sound alike: capacitors, filter curve, distortion, leakage and more can be set, even while it plays
 - The FM chip (YM3812) of the SFX Sound Expander
+
+**The music player**
 - PSID and RSID files up to version 5, and Basic programs
+- Databases for the chips of the composers, loudness and digis
 - Several hundred times faster than real time
 
-## How to use it
+## How to play a tune
 
 ```cpp
-#include "libUltraSID/src/Player.h"
+#include "libUltra64/src/player/Player.h"
 
-auto	config = std::make_shared<libUltraSID::profiles::SharedConfig> ();	// the databases, can stay empty
+using namespace libUltra64;
 
-libUltraSID::Player	player;
-player.setSharedConfig ( config );
-player.setSampleRate ( 44'100 );
+auto	config = std::make_shared<player::profiles::SharedConfig> ();	// the databases, can stay empty
 
-if ( const auto error = player.load ( "Commando.sid" ) )
+player::Player	tunePlayer;
+tunePlayer.setSharedConfig ( config );
+tunePlayer.setSampleRate ( 44'100 );
+
+if ( const auto error = tunePlayer.load ( "Commando.sid" ) )
 	return report ( error );
 
-if ( const auto error = player.selectSong () )
+if ( const auto error = tunePlayer.selectSong () )
 	return report ( error );
 
 std::array<float, 735>	samples;
-player.render ( samples, {}, {} );
+tunePlayer.render ( samples, {}, {} );
 ```
 
 It needs C++23, clang and a CPU with SSE4.2 or NEON. There is nothing to configure, compile all .cpp files in `src`, best as one file.
 
 | Folder | What's in it |
 | --- | --- |
-| `src` | `Player`, `Mixer`, `TuneResolver` (everything the file and the databases say about a tune), `EventScheduler` |
-| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `driver` (the small program that plays PSID files) |
+| `src` | `EventScheduler` keeps the time, `Mixer` puts the sound together |
+| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic` |
 | `src/sid` | the SIDs: `Chip`, `Settings`, voices and filters |
 | `src/fm` | the Sound Expander |
-| `src/dsp` | resampling and the stereo mix |
-| `src/tune` | the files |
-| `src/profiles` | databases: the chips of the composers, loudness, digis, corrections for tunes |
+| `src/dsp` | resampling and the stereo image |
+| `src/player` | `Player`, and `TuneResolver` for everything the file and the databases say about a tune |
+| `src/player/tune` | the files |
+| `src/player/profiles` | the databases |
+| `src/player/driver` | the small C64 program that starts a tune |
+
+The player builds on the machine, never the other way round.
 
 ## Where it comes from
 

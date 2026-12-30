@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 *
@@ -22,7 +22,7 @@
 #include <array>
 #include <cstdint>
 
-namespace libUltraSID::fm
+namespace libUltra64::fm
 {
 
 // What a display needs to know about one FM voice, small enough to keep a history of

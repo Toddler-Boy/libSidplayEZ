@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2015 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -25,7 +25,7 @@
 #include <cassert>
 #include <limits>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 Spline::Spline ( const std::span<const Point> points )

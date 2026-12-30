@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2023-2026 Michael Hartmann
 *
@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 // Shares calculated tables between all chips and players, most tunes need the same few

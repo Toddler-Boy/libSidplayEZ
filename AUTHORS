@@ -1,5 +1,5 @@
-libUltraSID plays Commodore 64 music, it is the engine of ultraSID. It is based
-on libsidplayfp and its SID emulation reSIDfp.
+libUltra64 is a Commodore 64 as a library, together with a player for its music.
+It is based on libsidplayfp and its SID emulation reSIDfp.
 
 Copyright (c) 2000 Simon White
 Copyright (c) 2007-2010 Antti Lankila

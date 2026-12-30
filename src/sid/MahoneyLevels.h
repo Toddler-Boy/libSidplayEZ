@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2023-2026 Michael Hartmann
 *
@@ -21,7 +21,7 @@
 
 #include <cstdint>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 // The output for each value of $D418 while the voices are set up for 8 bit digis, from the measurements that

@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2023-2026 Michael Hartmann
 *
@@ -22,7 +22,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace libUltraSID::dsp
+namespace libUltra64::dsp
 {
 
 /**

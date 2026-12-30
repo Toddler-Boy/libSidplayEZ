@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 *
@@ -23,12 +23,12 @@
 #include <array>
 #include <cstdint>
 
-#include "../EventScheduler.h"
 #include "../c64/Bank.h"
 #include "../dsp/Resamplers.h"
+#include "../EventScheduler.h"
 #include "YM3812.h"
 
-namespace libUltraSID::fm
+namespace libUltra64::fm
 {
 
 /**

@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2015 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,7 +28,7 @@
 
 #include "SincResampler.h"
 
-namespace libUltraSID::dsp
+namespace libUltra64::dsp
 {
 
 // What the SID and the FM chip have in common

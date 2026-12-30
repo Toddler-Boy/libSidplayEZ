@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 *
@@ -22,7 +22,7 @@
 
 #include <algorithm>
 
-namespace libUltraSID::fm
+namespace libUltra64::fm
 {
 
 SoundExpander::SoundExpander ( EventScheduler& scheduler, c64::Bank& _openBus ) noexcept

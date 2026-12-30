@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 * Based on Nuked OPL2 Lite, Copyright 2026 Nuke.YKT (LGPL 2.1 or later)
@@ -26,7 +26,7 @@
 #include <functional>
 #include <utility>
 
-namespace libUltraSID::fm
+namespace libUltra64::fm
 {
 
 // The chip's ROMs, as read from the die

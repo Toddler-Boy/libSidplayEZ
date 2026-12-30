@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2024 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -28,7 +28,7 @@
 #include <memory>
 #include <mutex>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 // Measured on CAP1B/CAP1A of a chip marked CSG 8580R5 1690 25

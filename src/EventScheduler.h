@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2015 Leandro Nini
@@ -25,10 +25,10 @@
 #include <algorithm>
 #include <cstdint>
 
-#include "Event.h"
 #include "config.h"
+#include "Event.h"
 
-namespace libUltraSID
+namespace libUltra64
 {
 
 // Every cycle has two halves: the VIC and the CIAs work in the first one, the CPU in the second

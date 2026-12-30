@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2023 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -29,7 +29,7 @@
 #include "TableCache.h"
 #include "WaveformCalculator.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 static std::shared_ptr<const VoiceTables> buildVoiceTables ( const bool is6581, const CombinedWaveforms strength, const double dacLeakage )

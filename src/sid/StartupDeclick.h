@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2025-2026 Michael Hartmann
 *
@@ -21,7 +21,7 @@
 
 #include "../config.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 /**

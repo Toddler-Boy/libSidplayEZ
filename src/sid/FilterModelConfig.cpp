@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2024 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -27,7 +27,7 @@
 #include <thread>
 #include <utility>
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 FilterModelConfig::FilterModelConfig ( const double _voiceVoltageRange, const double _C, const double Vdd, const double _Vth, const double _uCox, const std::span<const Spline::Point> opAmpTransfer )

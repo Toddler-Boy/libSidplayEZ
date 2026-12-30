@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID
+* This file is part of libUltra64
 *
 * Copyright 2026 Michael Hartmann
 *
@@ -28,7 +28,7 @@
 #include "MahoneyLevels.h"
 #include "Voice.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 // Where the smoothing starts, in the order of DigiMode. Tuned by eye to sit just above what each technique

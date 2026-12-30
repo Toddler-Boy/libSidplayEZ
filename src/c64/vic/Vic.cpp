@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2021 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -32,7 +32,7 @@
 // MOS 6572: http://solidstate.com.ar/wp/?p=200
 // MOS 6573: http://csdb.dk/forums/?roomid=11&topicid=123713
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 // The cycles the clock functions stop at without sprites
@@ -106,6 +106,9 @@ void Vic::reset () noexcept
 
 void Vic::triggerLightpen () noexcept
 {
+	if ( isLightpenLow )
+		return;
+
 	isLightpenLow = true;
 
 	eventScheduler.schedule ( lightpenTriggerEvent, 1 );

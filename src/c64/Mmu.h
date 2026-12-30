@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -31,7 +31,7 @@
 #include "CpuPort.h"
 #include "Roms.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 class IoArea;
@@ -65,6 +65,7 @@ public:
 	[[ nodiscard ]] sidinline const uint8_t* const* getReadMap () const noexcept	{	return readMap.data ();		}
 	[[ nodiscard ]] sidinline uint8_t* const* getWriteMap () const noexcept			{	return writeMap.data ();	}
 
+	// Only in the second half of a cycle, that's when the chips expect the CPU
 	[[ nodiscard ]] sidinline uint8_t cpuRead ( const uint16_t address ) noexcept
 	{
 		if ( const auto memory = readMap[ address >> 12 ]; memory && ! isCpuPort ( address ) ) [[ likely ]]

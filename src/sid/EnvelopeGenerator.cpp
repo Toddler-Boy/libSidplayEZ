@@ -1,5 +1,5 @@
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2020 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -24,7 +24,7 @@
 
 #include "EnvelopeGenerator.h"
 
-namespace libUltraSID::sid
+namespace libUltra64::sid
 {
 
 void EnvelopeGenerator::wakeUp () noexcept

@@ -1,6 +1,6 @@
 #pragma once
 /*
-* This file is part of libUltraSID, based on libsidplayfp
+* This file is part of libUltra64, based on libsidplayfp
 *
 * Copyright 2023-2026 Michael Hartmann
 * Copyright 2011-2021 Leandro Nini <drfiemost@users.sourceforge.net>
@@ -29,13 +29,14 @@
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
 #include "../Bank.h"
+#include "../Controls.h"
 #include "CiaModel.h"
 #include "InterruptSource.h"
 #include "SerialPort.h"
 #include "Timer.h"
 #include "Tod.h"
 
-namespace libUltraSID::c64
+namespace libUltra64::c64
 {
 
 class Machine;
@@ -57,6 +58,9 @@ public:
 
 	void setTodPowerOnSeed ( const uint32_t seed ) noexcept		{	tod.setPowerOnSeed ( seed );	}
 
+	// A key or a joystick has been pressed or released
+	void controlsChanged () noexcept;
+
 	void poke ( uint16_t address, uint8_t value ) noexcept override;
 	[[ nodiscard ]] uint8_t peek ( uint16_t address ) noexcept override;
 
@@ -68,6 +72,26 @@ private:
 	friend class SerialPort;
 	friend class Timer;
 	friend class Tod;
+
+	enum Register : uint8_t
+	{
+		PRA,		// ports
+		PRB,
+		DDRA,
+		DDRB,
+		TAL,		// timers
+		TAH,
+		TBL,
+		TBH,
+		TOD_TEN,	// clock
+		TOD_SEC,
+		TOD_MIN,
+		TOD_HR,
+		SDR,		// serial port
+		ICR,		// interrupts
+		CRA,		// control
+		CRB
+	};
 
 	Machine&		machine;
 	EventScheduler&	eventScheduler;
@@ -96,7 +120,15 @@ private:
 	void todAlarm () noexcept;
 	void serialPortDone () noexcept;
 
-	[[ nodiscard ]] uint8_t readPortB () const noexcept;
+	// Something's pressed on the keyboard or the joysticks, only ever on the first CIA
+	bool			hasControls = false;
+
+	// The levels that the CIA puts on the ports' lines, and with the keyboard and the joysticks on them
+	[[ nodiscard ]] uint8_t getPortA () const noexcept	{	return uint8_t ( regs[ PRA ] | ~regs[ DDRA ] );	}
+	[[ nodiscard ]] uint8_t getPortB () const noexcept;
+	[[ nodiscard ]] sidnoinline Controls::Ports readControls () const noexcept;
+
+	void updateLightpen () noexcept;
 	[[ nodiscard ]] uint8_t read ( uint8_t reg ) noexcept;
 	void write ( uint8_t reg, uint8_t value ) noexcept;
 };
