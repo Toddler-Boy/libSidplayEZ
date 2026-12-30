@@ -1,21 +1,22 @@
 /*
-* This file is part of libsidplayfp, a SID player engine.
+* This file is part of libUltraSID
 *
+* Copyright 2026 Michael Hartmann
 * Based on Nuked OPL2 Lite, Copyright 2026 Nuke.YKT (LGPL 2.1 or later)
 *
-*  This program is free software; you can redistribute it and/or modify
-*  it under the terms of the GNU General Public License as published by
-*  the Free Software Foundation; either version 2 of the License, or
-*  (at your option) any later version.
+* This program is free software; you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation; either version 2 of the License, or
+* (at your option) any later version.
 *
-*  This program is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU General Public License for more details.
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
 *
-*  You should have received a copy of the GNU General Public License
-*  along with this program; if not, write to the Free Software
-*  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+* You should have received a copy of the GNU General Public License
+* along with this program; if not, write to the Free Software
+* Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
 #include "YM3812.h"
@@ -25,11 +26,10 @@
 #include <functional>
 #include <utility>
 
-namespace libsidplayfp
+namespace libUltraSID::fm
 {
 
 // The chip's ROMs, as read from the die
-
 static constexpr auto	logSinRom = std::to_array<uint16_t> ( {
 	0x859, 0x6c3, 0x607, 0x58b, 0x52e, 0x4e4, 0x4a6, 0x471, 0x443, 0x41a, 0x3f5, 0x3d3, 0x3b5, 0x398, 0x37e, 0x365,
 	0x34e, 0x339, 0x324, 0x311, 0x2ff, 0x2ed, 0x2dc, 0x2cd, 0x2bd, 0x2af, 0x2a0, 0x293, 0x286, 0x279, 0x26d, 0x261,
@@ -93,9 +93,9 @@ static constexpr auto	snareDrum = 16;
 static constexpr auto	cymbal = 17;
 
 // Operators run in groups of six: the modulators of three channels, then their carriers
-static constexpr int channelOf ( const int operatorNo )			{	return operatorNo / 6 * 3 + operatorNo % 3;	}
-static constexpr int modulatorOf ( const int channelNo )		{	return channelNo / 3 * 6 + channelNo % 3;	}
-static constexpr bool isCarrier ( const int operatorNo )		{	return operatorNo % 6 >= 3;					}
+[[ nodiscard ]] static constexpr int channelOf ( const int operatorNo ) noexcept	{	return operatorNo / 6 * 3 + operatorNo % 3;	}
+[[ nodiscard ]] static constexpr int modulatorOf ( const int channelNo ) noexcept	{	return channelNo / 3 * 6 + channelNo % 3;	}
+[[ nodiscard ]] static constexpr bool isCarrier ( const int operatorNo ) noexcept	{	return operatorNo % 6 >= 3;	}
 //-----------------------------------------------------------------------------
 
 // From this attenuation on nothing is left but the sign. Both the wave and what gets added to it stop here
@@ -141,23 +141,21 @@ static constexpr auto	waves = []
 } ();
 //-----------------------------------------------------------------------------
 
-/**
-* The outputs with this attenuation, in the envelope's steps
-*/
-static sidinline const int16_t* outputsAt ( const int attenuation ) noexcept
+// The outputs with this attenuation, in the envelope's steps
+[[ nodiscard ]] static sidinline const int16_t* outputsAt ( const int attenuation ) noexcept
 {
 	return outputs.data () + std::min ( attenuation << 3, silent );
 }
 //-----------------------------------------------------------------------------
 
-static sidinline int waveformOutput ( const uint16_t* const wave, const int16_t* const levels, const uint32_t phase ) noexcept
+[[ nodiscard ]] static sidinline int waveformOutput ( const uint16_t* const wave, const int16_t* const levels, const uint32_t phase ) noexcept
 {
 	return levels[ wave[ phase & 0x3FF ] ];
 }
 //-----------------------------------------------------------------------------
 
 // The YM3014 takes a 10 bit mantissa and a 3 bit exponent
-static sidinline int dacOutput ( const int mix ) noexcept
+[[ nodiscard ]] static sidinline int dacOutput ( const int mix ) noexcept
 {
 	const auto	sample = std::clamp<int> ( mix, INT16_MIN, INT16_MAX );
 
@@ -411,7 +409,7 @@ void YM3812::updateFrequency ( const int channelNo ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-static uint32_t phaseStep ( const int frequency, const int block, const int multiplier )
+[[ nodiscard ]] static uint32_t phaseStep ( const int frequency, const int block, const int multiplier ) noexcept
 {
 	return uint32_t ( ( ( frequency << block ) >> 1 ) * multipliers[ size_t ( multiplier ) ] ) >> 1;
 }
@@ -449,7 +447,6 @@ void YM3812::updatePitch ( const int operatorNo ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-// The envelope's rates
 void YM3812::updateRates ( const int operatorNo ) noexcept
 {
 	auto&		op = state.operators[ size_t ( operatorNo ) ];
@@ -612,13 +609,11 @@ sidinline bool YM3812::clockEnvelope ( Operator& op, const EnvelopeClock clock )
 }
 //-----------------------------------------------------------------------------
 
-/**
-* The hi-hat's and the cymbal's phases go into three of the four drums, the noise into two
-*/
+// The hi-hat's and the cymbal's phases go into three of the four drums, the noise into two
 template <int operatorNo>
 sidinline uint32_t YM3812::drumPhase ( const uint32_t phase ) noexcept
 {
-	auto bit = [ phase ] ( const int number ) { return ( phase >> number & 1 ) != 0; };
+	auto bit = [ phase ] ( const int number )	{	return ( phase >> number & 1 ) != 0;	};
 
 	if constexpr ( operatorNo == hihat )
 	{
@@ -705,7 +700,7 @@ void YM3812::wakeChannels ( const uint32_t channels, const uint32_t nextSample )
 //-----------------------------------------------------------------------------
 
 /**
-* Bring an idle channel to where it would be by now. Its modulator only puts out the sign
+* Brings an idle channel to where it would be by now. Its modulator only puts out the sign
 * of the wave, and that depends on nothing older than the last few samples
 */
 void YM3812::catchUp ( const int channelNo, const uint32_t samples ) noexcept
@@ -821,8 +816,8 @@ sidinline void YM3812::playSteady ( Block& block, const int* const channelNos, c
 		int*			carrierMix;
 	};
 
-	auto levels = [ this ] ( const Operator& op ) { return outputsAt ( op.envelope + op.level + ( state.tremolo & op.tremolo ) ); };
-	auto step = [ this ] ( const Operator& op ) { return state.phaseHeld ? 0 : op.vibratoStep; };
+	auto levels = [ this ] ( const Operator& op )	{	return outputsAt ( op.envelope + op.level + ( state.tremolo & op.tremolo ) );	};
+	auto step = [ this ] ( const Operator& op )		{	return state.phaseHeld ? 0 : op.vibratoStep;	};
 
 	std::array<Voice, count>	voices;
 
@@ -926,9 +921,6 @@ void YM3812::playGroup ( Block& block, const int* const channelNos, int i ) noex
 }
 //-----------------------------------------------------------------------------
 
-/**
-* @param start the first sample
-*/
 void YM3812::playChannels ( Block& block, const ChannelList& list, const int start ) noexcept
 {
 	auto play = [ & ]<bool hasFeedback, bool isAdditive> ()
@@ -972,12 +964,12 @@ void YM3812::playDrums ( Block& block ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-FmVoices YM3812::getVoices () const noexcept
+Voices YM3812::getVoices () const noexcept
 {
-	FmVoices	voices;
+	Voices	voices;
 
 	// In steps of 0.1875 dB
-	auto attenuation = [] ( const Operator& op ) { return op.envelope + op.level; };
+	auto attenuation = [] ( const Operator& op )	{	return op.envelope + op.level;	};
 
 	for ( auto channelNo = 0; auto& voice : voices )
 	{
@@ -1044,9 +1036,7 @@ void YM3812::clockLfos () noexcept
 }
 //-----------------------------------------------------------------------------
 
-/**
-* The envelopes' common counter for a whole block, and when the envelopes with each rate can move
-*/
+// The envelopes' common counter for a whole block, and when the envelopes with each rate can move
 void YM3812::clockEnvelopeCounter ( Block& block ) noexcept
 {
 	auto&	clock = state.envelopeClock;
@@ -1089,9 +1079,7 @@ void YM3812::clockEnvelopeCounter ( Block& block ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-/**
-* Samples until something changes that all operators share
-*/
+// Samples until something changes that all operators share
 int YM3812::blockLength () const noexcept
 {
 	// The timer presses all keys for a single sample, and a new tremolo depth counts one sample late

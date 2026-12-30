@@ -1,69 +1,60 @@
 #pragma once
 /*
- * This file is part of libsidplayfp, a SID player engine.
- *
- *  Copyright (C) 2011-2015 Leandro Nini
- *  Copyright (C) 2009 Antti S. Lankila
- *  Copyright (C) 2001 Simon White
- *
- *  This program is free software; you can redistribute it and/or modify
- *  it under the terms of the GNU General Public License as published by
- *  the Free Software Foundation; either version 2 of the License, or
- *  (at your option) any later version.
- *
- *  This program is distributed in the hope that it will be useful,
- *  but WITHOUT ANY WARRANTY; without even the implied warranty of
- *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *  GNU General Public License for more details.
- *
- *  You should have received a copy of the GNU General Public License
- *  along with this program; if not, write to the Free Software
- *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+* This file is part of libUltraSID, based on libsidplayfp
+*
+* Copyright 2023-2026 Michael Hartmann
+* Copyright 2012-2014 Leandro Nini <drfiemost@users.sourceforge.net>
+* Copyright 2009 Antti Lankila
+*
+* This program is free software; you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation; either version 2 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program; if not, write to the Free Software
+* Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+*/
 
 #include "Event.h"
 
-namespace libsidplayfp {
+namespace libUltraSID
+{
 
-//-----------------------------------------------------------------------------
-
-template< class This >
+// An event that calls a member function
+template <typename Owner>
 class EventCallback final : public Event
 {
-private:
-	using Callback = void ( This::* )();
-
-	This& m_this;
-	Callback const m_callback;
-
-	void event () noexcept override { ( m_this.*m_callback )( ); }
-
 public:
-	EventCallback ( const char* const name, This& object, Callback callback )
-		: Event ( name )
-		, m_this ( object )
-		, m_callback ( callback )
-	{
-	}
+	using Callback = void ( Owner::* ) ();
+
+	EventCallback ( Owner& _owner, const Callback _callback ) noexcept : owner ( _owner ), callback ( _callback )	{}
+
+private:
+	Owner&			owner;
+	const Callback	callback;
+
+	void event () noexcept override	{	( owner.*callback ) ();	}
 };
 //-----------------------------------------------------------------------------
 
-template< class This, void( This::* Callback )() >
+// The same with a function that's known when compiling, so it can be inlined
+template <typename Owner, void ( Owner::*callback ) ()>
 class FastEventCallback final : public Event
 {
-private:
-	This&	m_this;
-
-	void event () noexcept override { ( m_this.*Callback )(); }
-
 public:
-	FastEventCallback ( const char* const name, This& object )
-		: Event ( name )
-		, m_this ( object )
-	{
-	}
+	explicit FastEventCallback ( Owner& _owner ) noexcept : owner ( _owner )	{}
+
+private:
+	Owner&	owner;
+
+	void event () noexcept override	{	( owner.*callback ) ();	}
 };
 //-----------------------------------------------------------------------------
 
 }
-//-----------------------------------------------------------------------------

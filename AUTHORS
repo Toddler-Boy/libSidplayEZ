@@ -1,34 +1,32 @@
-libSidPlayEZ is a C64 music player library which integrates
-the reSIDfp SID chip emulation into a cycle-based emulator
-environment, constantly aiming to improve emulation of the
-C64 system and the SID chips.
+libUltraSID plays Commodore 64 music, it is the engine of ultraSID. It is based
+on libsidplayfp and its SID emulation reSIDfp.
 
 Copyright (c) 2000 Simon White
 Copyright (c) 2007-2010 Antti Lankila
-Copyright (c) 2010-2025 Leandro Nini
-Copyright (c) 2023-2025 Michael Hartmann
+Copyright (c) 2010-2026 Leandro Nini
+Copyright (c) 2023-2026 Michael Hartmann
 
-This version of the freely available libSidPlayEZ emulator engine source code
-contains the following contributed or derived work. In the order they first
-supplied contributions or code was derived from their work:
+It contains the following contributed or derived work, in the order the people
+first contributed or their code came in:
 
-    Dag Lem           - reSID library
-    Michael Schwendt  - initial implementation of SidTune library,
-                        SidTune Wrapper, MD5 (based on work by L. Peter Deutsch)
-    Simon White       - Majority of LIBSIDPLAY2 Code
-    Antti Lankila     - SID distortion simulation (reSID-fp),
-                        emulation improvements
-    Leandro Nini      - build system rewrite, code refactoring,
-                        backporting fixes from jsidplay2 and VICE,
-                        emulation improvements
-    André Fachat      - reloc65
-    Nuke.YKT          - YM3812 emulation (Nuked OPL2 Lite)
-    Michael Hartmann  - build system removal, code refactoring,
-                        simplifications, modernizations, chip-profiles
+    Dag Lem            - reSID, the SID emulation it all started with
+    Michael Schwendt   - the first loader for SID files
+    Simon White        - most of the code of libsidplay2
+    Antti Lankila      - reSIDfp: the distortion of the 6581, the combined
+                         waveforms, better emulation in many places
+    Ken Händel         - reSIDfp for Java
+    Leandro Nini       - libsidplayfp: reSIDfp in C++ again, together with
+                         reSID 1.0, fixes from jsidplay2 and VICE,
+                         better emulation in many places
+    André Fachat       - reloc65
+    Nuke.YKT           - YM3812 emulation (Nuked OPL2 Lite)
+    Michael Hartmann   - direction and architecture, chip profiles,
+                         digi capture, measurements
+    Claude (Anthropic) - rewrite for speed and structure, together with
+                         Michael Hartmann
 
-VIC II, CIA and cpu-port emulation is based on VICE code.
-CIA SDR and interrupt handling are based on Denise emulator
-implementation.
+The VIC-II, the CIAs and the CPU port are based on VICE, the CIA's serial port
+and interrupts on Denise.
 
 Credit where credit is due, so if I missed anyone please let me know.
 

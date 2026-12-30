@@ -1,36 +1,51 @@
-# libSidplayEZ
+# libUltraSID
 
-https://github.com/Toddler-Boy/libSidplayEZ
+The engine of [ultraSID](https://github.com/Toddler-Boy/ultraSID): plays music from the Commodore 64 the way the real machine does.
 
-libSidPlayEZ is a C64 music player library that integrates the reSIDfp SID chip emulation into a cycle-based emulator
-environment, constantly aiming to improve the emulation of the C64 system and the SID chips.
+- A complete C64 around the music: 6510, both CIAs, VIC-II and memory, PAL and NTSC, every cycle at its time
+- MOS 6581 and 8580, up to 15 of them, with the filters calculated from their circuits
+- No two 6581s sound alike: capacitors, filter curve, distortion, leakage and more can be set for every tune, even while it plays
+- The FM chip (YM3812) of the SFX Sound Expander
+- PSID and RSID files up to version 5, and Basic programs
+- Several hundred times faster than real time
 
-This is a modified version of libsidplayfp, developed by Leandro Nini.
+## How to use it
 
-All future emulation improvements to libsidplayfp will be integrated into this version as well.
+```cpp
+#include "libUltraSID/src/Player.h"
 
-Copyright (c) 2000-2001 Simon White  
-Copyright (c) 2007-2010 Antti Lankila  
-Copyright (c) 2010-2026 Leandro Nini <drfiemost@users.sourceforge.net>  
-Copyright (c) 2023-2026 Michael Hartmann  
+auto	config = std::make_shared<libUltraSID::profiles::SharedConfig> ();	// the databases, can stay empty
 
------------------------------------------------------------------------------
+libUltraSID::Player	player;
+player.setSharedConfig ( config );
+player.setSampleRate ( 44'100 );
 
-  This program is free software; you can redistribute it and/or modify
-  it under the terms of the GNU General Public License as published by
-  the Free Software Foundation; either version 2 of the License, or
-  (at your option) any later version.
+if ( const auto error = player.load ( "Commando.sid" ) )
+	return report ( error );
 
-  This program is distributed in the hope that it will be useful,
-  but WITHOUT ANY WARRANTY; without even the implied warranty of
-  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-  GNU General Public License for more details.
+if ( const auto error = player.selectSong () )
+	return report ( error );
 
-  You should have received a copy of the GNU General Public License
-  along with this program; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+std::array<float, 735>	samples;
+player.render ( samples, {}, {} );
+```
 
------------------------------------------------------------------------------
+It needs C++23, clang and a CPU with SSE4.2 or NEON. There is nothing to configure, compile all .cpp files in `src`, best as one file.
 
-Known bugs/limitations:
-* mus data embedded in psid file is not supported
+| Folder | What's in it |
+| --- | --- |
+| `src` | `Player`, `Mixer`, `TuneResolver` (everything the file and the databases say about a tune), `EventScheduler` |
+| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `driver` (the small program that plays PSID files) |
+| `src/sid` | the SIDs: `Chip`, `Settings`, voices and filters |
+| `src/fm` | the Sound Expander |
+| `src/dsp` | resampling and the stereo mix |
+| `src/tune` | the files |
+| `src/profiles` | databases: the chips of the composers, loudness, digis, corrections for tunes |
+
+## Where it comes from
+
+It started as a copy of [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) with its SID emulation reSIDfp by Leandro Nini, Antti Lankila, Dag Lem and others. The model of the chips is still theirs, the parts of the chip have the same names, so improvements can move between the two. Everything around it has been rewritten by Michael Hartmann together with Claude (Anthropic). See [AUTHORS](AUTHORS) for everybody who made this possible.
+
+GNU General Public License, version 2 or later, see [COPYING](COPYING).
+
+Sidplayer files (MUS) aren't supported.

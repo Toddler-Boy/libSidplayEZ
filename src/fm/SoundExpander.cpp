@@ -1,31 +1,32 @@
 /*
-* This file is part of libsidplayfp, a SID player engine.
+* This file is part of libUltraSID
 *
-*  This program is free software; you can redistribute it and/or modify
-*  it under the terms of the GNU General Public License as published by
-*  the Free Software Foundation; either version 2 of the License, or
-*  (at your option) any later version.
+* Copyright 2026 Michael Hartmann
 *
-*  This program is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU General Public License for more details.
+* This program is free software; you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation; either version 2 of the License, or
+* (at your option) any later version.
 *
-*  You should have received a copy of the GNU General Public License
-*  along with this program; if not, write to the Free Software
-*  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program; if not, write to the Free Software
+* Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
 #include "SoundExpander.h"
 
 #include <algorithm>
-#include <cmath>
 
-namespace libsidplayfp
+namespace libUltraSID::fm
 {
 
-SoundExpander::SoundExpander ( EventScheduler& _eventScheduler, Bank& _openBus )
-	: eventScheduler ( _eventScheduler )
+SoundExpander::SoundExpander ( EventScheduler& scheduler, c64::Bank& _openBus ) noexcept
+	: eventScheduler ( scheduler )
 	, openBus ( _openBus )
 {
 }
@@ -43,19 +44,18 @@ void SoundExpander::reset () noexcept
 }
 //-----------------------------------------------------------------------------
 
-void SoundExpander::setSampling ( const double systemFrequency, const double outputFrequency ) noexcept
+void SoundExpander::setRates ( const double clockFrequency, const double sampleRate ) noexcept
 {
-	using Resampler = reSIDfp::SincResampler;
-	using Steps = reSIDfp::StepResampler<1>;
+	constexpr auto	stepCycles = dsp::StepResampler<1>::stepCycles;
 
-	resampler.setup ( YM3812::sampleRate, outputFrequency, reSIDfp::ResamplerOutput::passband ( outputFrequency ), true );
+	resampler.setup ( YM3812::sampleRate, sampleRate, dsp::ResamplerOutput::passband ( sampleRate ) );
 
 	// Both ratios are exact fractions, and so is the one between chip samples and cycles that follows from
 	// them. That's why the FM chip can never drift away from the SIDs, or run out of samples for them
-	const auto	[ chipSamples, outputs ] = Resampler::getRatio ( YM3812::sampleRate, outputFrequency );
-	const auto	[ sidSteps, sidOutputs ] = Resampler::getRatio ( systemFrequency / Steps::stepCycles, outputFrequency );
+	const auto	[ chipSamples, outputs ] = dsp::SincResampler::getRatio ( YM3812::sampleRate, sampleRate );
+	const auto	[ sidSteps, sidOutputs ] = dsp::SincResampler::getRatio ( clockFrequency / stepCycles, sampleRate );
 
-	sampleLength = unsigned ( sidSteps ) * Steps::stepCycles * unsigned ( outputs );
+	sampleLength = unsigned ( sidSteps ) * stepCycles * unsigned ( outputs );
 	cycleLength = unsigned ( chipSamples ) * unsigned ( sidOutputs );
 	time = sampleLength;
 }
@@ -63,19 +63,16 @@ void SoundExpander::setSampling ( const double systemFrequency, const double out
 
 void SoundExpander::poke ( const uint16_t address, const uint8_t value ) noexcept
 {
-	switch ( address & 0xFF )
+	const auto	reg = address & 0xFF;
+
+	if ( reg == 0x40 )
 	{
-		case 0x40:
-			selectedRegister = value;
-			break;
-
-		case 0x50:
-			clock ();
-			chip.write ( selectedRegister, value );
-			break;
-
-		default:
-			break;
+		selectedRegister = value;
+	}
+	else if ( reg == 0x50 )
+	{
+		clock ();
+		chip.write ( selectedRegister, value );
 	}
 }
 //-----------------------------------------------------------------------------
@@ -100,28 +97,35 @@ void SoundExpander::clock () noexcept
 	auto	due = int ( time / sampleLength );
 	time %= sampleLength;
 
-	std::array<int, 64>	samples;
+	std::array<int, 64>	block;
 
 	while ( due > 0 )
 	{
-		const auto	count = std::min ( due, int ( samples.size () ) );
+		const auto	count = std::min ( due, int ( block.size () ) );
 		due -= count;
 
-		chip.clock ( samples.data (), count );
+		chip.clock ( block.data (), count );
 
 		// Half-wave sounds sit above zero, a high-pass at 1.9 Hz takes the offset out as the coupling capacitor does
 		constexpr auto	dcShift = 12;
 
 		for ( auto i = 0; i < count; ++i )
 		{
-			auto&	sample = samples[ size_t ( i ) ];
+			auto&	sample = block[ size_t ( i ) ];
 
 			sample -= dcLevel >> dcShift;
 			dcLevel += sample;
 		}
 
-		resampler.inputBlock ( samples.data (), count, [ this ] { buffer[ size_t ( bufferPos++ ) ] = reSIDfp::ResamplerOutput::softClip ( resampler.output () ); } );
+		resampler.inputBlock ( block.data (), count, [ this ] { samples[ size_t ( numSamples++ ) ] = dsp::ResamplerOutput::softClip ( resampler.output () ); } );
 	}
+}
+//-----------------------------------------------------------------------------
+
+void SoundExpander::removeSamples ( const int count ) noexcept
+{
+	std::copy ( samples.begin () + count, samples.begin () + numSamples, samples.begin () );
+	numSamples -= count;
 }
 //-----------------------------------------------------------------------------
 

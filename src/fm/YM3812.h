@@ -1,38 +1,36 @@
 #pragma once
 /*
-* This file is part of libsidplayfp, a SID player engine.
+* This file is part of libUltraSID
 *
+* Copyright 2026 Michael Hartmann
 * Based on Nuked OPL2 Lite, Copyright 2026 Nuke.YKT (LGPL 2.1 or later)
 *
-*  This program is free software; you can redistribute it and/or modify
-*  it under the terms of the GNU General Public License as published by
-*  the Free Software Foundation; either version 2 of the License, or
-*  (at your option) any later version.
+* This program is free software; you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation; either version 2 of the License, or
+* (at your option) any later version.
 *
-*  This program is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU General Public License for more details.
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
 *
-*  You should have received a copy of the GNU General Public License
-*  along with this program; if not, write to the Free Software
-*  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+* You should have received a copy of the GNU General Public License
+* along with this program; if not, write to the Free Software
+* Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
 #include <array>
 #include <cstdint>
 
+#include "../config.h"
 #include "FmVoice.h"
 
-#include "../EZ/config.h"
-
-namespace libsidplayfp
+namespace libUltraSID::fm
 {
 
-/**
-* Yamaha YM3812 (OPL2) FM synthesizer, with the YM3014 DAC behind it. Software for the
-* older YM3526 (OPL) never enables the waveform selection, and sounds the same on it
-*/
+// Yamaha YM3812 (OPL2) FM synthesizer, with the YM3014 DAC behind it. Software for the
+// older YM3526 (OPL) never enables the waveform selection, and sounds the same on it
 class YM3812 final
 {
 public:
@@ -47,16 +45,12 @@ public:
 	void write ( uint8_t reg, uint8_t value ) noexcept;
 	[[ nodiscard ]] uint8_t readStatus () const noexcept;
 
-	/**
-	* Run the chip for this many samples
-	*/
+	// Runs the chip for this many samples
 	void clock ( int* out, int count ) noexcept;
 
-	/**
-	* Pitch and volume of every voice, as its carrier plays them. The rhythm section has
-	* two drums on each of its last two voices, the louder one counts
-	*/
-	[[ nodiscard ]] FmVoices getVoices () const noexcept;
+	// Pitch and volume of every voice, as its carrier plays them. The rhythm section has
+	// two drums on each of its last two voices, the louder one counts
+	[[ nodiscard ]] Voices getVoices () const noexcept;
 
 private:
 	static constexpr auto	numOperators = 18;
@@ -73,11 +67,11 @@ private:
 
 	enum class Stage : uint8_t { attack, decay, sustain, release };
 
-	struct Operator
+	struct Operator final
 	{
 		uint32_t	phase = 0;
 		uint32_t	phaseStep = 0;
-		uint32_t	vibratoStep = 0;			// phaseStep with the vibrato
+		uint32_t	vibratoStep = 0;		// phaseStep with the vibrato
 		int16_t		out = 0;
 		int16_t		previousOut = 0;
 		uint16_t	envelope = 0x1FF;		// attenuation, 9 bits
@@ -107,10 +101,10 @@ private:
 		[[ nodiscard ]] sidinline int audibleOut () const noexcept	{	return isMuted ? 0 : out;	}
 
 		// Silent, and only a key can change that
-		[[ nodiscard ]] sidinline bool isIdle () const noexcept	{	return keys == 0 && stage == Stage::release && envelope == 0x1FF;	}
+		[[ nodiscard ]] sidinline bool isIdle () const noexcept		{	return keys == 0 && stage == Stage::release && envelope == 0x1FF;	}
 	};
 
-	struct Channel
+	struct Channel final
 	{
 		uint16_t	frequency = 0;
 		uint8_t		block = 0;
@@ -121,7 +115,7 @@ private:
 	};
 
 	// A frequency write waits until the chip gets to its address. The first three channels have two each
-	struct FrequencyLatch
+	struct FrequencyLatch final
 	{
 		bool		hasLow = false;
 		bool		hasHigh = false;
@@ -129,7 +123,7 @@ private:
 		uint8_t		high = 0;
 	};
 
-	struct Timer
+	struct Timer final
 	{
 		uint8_t		preset = 0;
 		uint8_t		count = 0;
@@ -142,37 +136,39 @@ private:
 	};
 
 	// All envelopes share one counter, this is what it tells them in one sample
-	struct EnvelopeClock
+	struct EnvelopeClock final
 	{
 		bool		isTick = false;			// slow rates only move on every other sample
 		uint8_t		shift = 0;
 		uint8_t		step = 0;
 	};
 
-	struct Block
+	struct Block final
 	{
-		int			length;
+		int		length;
 
 		// The last operators count one sample later
 		std::array<int, maxBlock + 1>	mix;
 
 		std::array<EnvelopeClock, maxBlock + 1>	clocks;
-		std::array<uint64_t, noRate + 1>	moves;	// one bit for every sample in which envelopes with this rate can move
+
+		// By rate, one bit for every sample in which these envelopes can move
+		std::array<uint64_t, noRate + 1>		moves;
 	};
 
 	// All with the same kind of connection
-	struct ChannelList
+	struct ChannelList final
 	{
 		std::array<int, numChannels>	channelNos;
-		size_t		count = 0;
+		size_t							count = 0;
 	};
 
-	struct State
+	struct State final
 	{
-		std::array<Operator, numOperators>	operators;
-		std::array<Channel, numChannels>	channels;
+		std::array<Operator, numOperators>		operators;
+		std::array<Channel, numChannels>		channels;
 		std::array<FrequencyLatch, numLatches>	latches;
-		std::array<Timer, 2>				timers;
+		std::array<Timer, 2>					timers;
 
 		// How much of each operator reaches the mix, and what the last ones put out
 		std::array<int16_t, numOperators>	mixGains = {};
@@ -191,8 +187,8 @@ private:
 		uint32_t	sampleCount = 0;
 		uint32_t	latched = 0;			// one bit per latch
 
-		uint32_t	envelopeCount = 0;
-		bool		envelopeCarry = false;
+		uint32_t		envelopeCount = 0;
+		bool			envelopeCarry = false;
 		EnvelopeClock	envelopeClock;
 
 		uint8_t		tremoloPos = 0;
