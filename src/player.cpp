@@ -116,21 +116,30 @@ bool Player::initialise ()
 		return false;
 	}
 
-	auto warmup = [ this ] ( int iterations )
+	// Counts events and not cycles, some tunes only play right with exactly this start
+	auto warmup = [ this ] ( const unsigned int events )
 	{
-		while ( iterations-- )
-		{
-			runEvents ( 100 );
+		// Few enough for the sample buffers
+		constexpr auto	blockCycles = 20'000u;
 
-			m_mixer.clockChips ();
+		m_c64.setEventCount ( events );
+
+		for ( auto isRunning = true; isRunning; )
+		{
+			isRunning = m_c64.runCounted ( blockCycles );
+
+			// The SIDs catch up by themselves when something is written, and are much faster in one go
+			if ( m_soundExpander || ! isRunning )
+				m_mixer.clockChips ();
+
 			m_mixer.resetBufs ();
 		}
 	};
 
-	constexpr auto	powerOnDelay = 5002;
+	constexpr auto	powerOnDelay = 5002u;
+	constexpr auto	powerOnEvents = powerOnDelay * 100;
 
-	// Run for calculated number of cycles
-	warmup ( powerOnDelay );
+	warmup ( powerOnEvents );
 
 	auto	driver = psiddrv ( m_tune->getInfo () );
 
@@ -179,7 +188,7 @@ bool Player::initialise ()
 				return false;
 			}
 
-			warmup ( 1000 );
+			warmup ( 100'000 );
 		}
 
 		// Let the INIT routine's own volume-register pokes settle before capture. These
@@ -187,7 +196,7 @@ bool Player::initialise ()
 		// can't settle them, their ring must decay naturally through the ~1.6 Hz DC-blocker,
 		// which needs a few hundred ms. Too short a wait leaves soft micro-pops at capture
 		// start; this settle budget is the knob for that.
-		warmup ( powerOnDelay );
+		warmup ( powerOnEvents );
 
 		// Get current filter status
 
@@ -264,7 +273,8 @@ bool Player::setConfig ( const SidConfig& cfg, bool force )
 		return true;
 
 	// Check for base sampling frequency
-	if ( cfg.frequency < 11'025 || cfg.frequency > 192'000)
+	// The FM chip can't be resampled to more than its own rate
+	if ( cfg.frequency < 11'025 || cfg.frequency > 48'000 )
 	{
 		m_errorString = "SIDPLAYER ERROR: Unsupported sampling frequency.";
 		return false;

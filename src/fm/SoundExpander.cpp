@@ -38,17 +38,26 @@ void SoundExpander::reset () noexcept
 
 	selectedRegister = 0;
 	accessClock = 0;
-	samplePosition = 0;
-	heldSample = 0;
+	time = sampleLength;
 	dcLevel = 0;
 }
 //-----------------------------------------------------------------------------
 
 void SoundExpander::setSampling ( const double systemFrequency, const double outputFrequency ) noexcept
 {
-	samplesPerCycle = uint32_t ( std::llround ( YM3812::sampleRate / systemFrequency * 0x1p32 ) );
+	using Resampler = reSIDfp::SincResampler;
+	using Steps = reSIDfp::StepResampler<1>;
 
-	resampler.setup ( systemFrequency, outputFrequency );
+	resampler.setup ( YM3812::sampleRate, outputFrequency, reSIDfp::ResamplerOutput::passband ( outputFrequency ), true );
+
+	// Both ratios are exact fractions, and so is the one between chip samples and cycles that follows from
+	// them. That's why the FM chip can never drift away from the SIDs, or run out of samples for them
+	const auto	[ chipSamples, outputs ] = Resampler::getRatio ( YM3812::sampleRate, outputFrequency );
+	const auto	[ sidSteps, sidOutputs ] = Resampler::getRatio ( systemFrequency / Steps::stepCycles, outputFrequency );
+
+	sampleLength = unsigned ( sidSteps ) * Steps::stepCycles * unsigned ( outputs );
+	cycleLength = unsigned ( chipSamples ) * unsigned ( sidOutputs );
+	time = sampleLength;
 }
 //-----------------------------------------------------------------------------
 
@@ -81,50 +90,37 @@ uint8_t SoundExpander::peek ( const uint16_t address ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-int SoundExpander::nextSample () noexcept
-{
-	// Half-wave sounds sit above zero, a high-pass at 1.9 Hz takes the offset out as the coupling capacitor does
-	constexpr auto	dcShift = 12;
-
-	const auto	sample = chip.clock () - ( dcLevel >> dcShift );
-	dcLevel += sample;
-
-	return std::clamp<int> ( sample, INT16_MIN, INT16_MAX );
-}
-//-----------------------------------------------------------------------------
-
 void SoundExpander::clock () noexcept
 {
 	const auto	now = eventScheduler.getTime ( EVENT_CLOCK_PHI1 );
-	auto		cycles = now - accessClock;
+
+	time += uint64_t ( now - accessClock ) * cycleLength;
 	accessClock = now;
 
-	auto feed = [ this ] ( const int input, const unsigned count )
+	auto	due = int ( time / sampleLength );
+	time %= sampleLength;
+
+	std::array<int, 64>	samples;
+
+	while ( due > 0 )
 	{
-		resampler.input ( input, count, [ this ] { buffer[ size_t ( bufferPos++ ) ] = resampler.output (); } );
-	};
+		const auto	count = std::min ( due, int ( samples.size () ) );
+		due -= count;
 
-	while ( cycles > 0 )
-	{
-		// The DAC holds its level until the next sample is due
-		const auto	held = std::min<event_clock_t> ( cycles, ( UINT32_MAX - samplePosition ) / samplesPerCycle );
+		chip.clock ( samples.data (), count );
 
-		feed ( heldSample, unsigned ( held ) );
+		// Half-wave sounds sit above zero, a high-pass at 1.9 Hz takes the offset out as the coupling capacitor does
+		constexpr auto	dcShift = 12;
 
-		samplePosition += uint32_t ( held ) * samplesPerCycle;
-		cycles -= held;
+		for ( auto i = 0; i < count; ++i )
+		{
+			auto&	sample = samples[ size_t ( i ) ];
 
-		if ( cycles == 0 )
-			break;
+			sample -= dcLevel >> dcShift;
+			dcLevel += sample;
+		}
 
-		// It steps somewhere inside this cycle, weigh both levels by their share
-		samplePosition += samplesPerCycle;
-
-		const auto	next = nextSample ();
-		feed ( heldSample + int ( int64_t ( next - heldSample ) * samplePosition / samplesPerCycle ), 1 );
-
-		heldSample = next;
-		--cycles;
+		resampler.inputBlock ( samples.data (), count, [ this ] { buffer[ size_t ( bufferPos++ ) ] = reSIDfp::ResamplerOutput::softClip ( resampler.output () ); } );
 	}
 }
 //-----------------------------------------------------------------------------

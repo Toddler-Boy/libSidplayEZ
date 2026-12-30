@@ -23,6 +23,8 @@
 
 #include "WaveformGenerator.h"
 #include "EnvelopeGenerator.h"
+#include "FilterModelConfig.h"
+#include "VoiceTables.h"
 
 namespace reSIDfp
 {
@@ -36,15 +38,14 @@ class Voice final
 public:
 	using Oscillator = WaveformGenerator<is6581>;
 
+	// The longest block for clockSteps ()
+	static constexpr auto	maxSteps = 64u;
+
 	Oscillator					waveformGenerator;
 	EnvelopeGenerator			envelopeGenerator;
 
 private:
-	/// The DAC LUT for analog waveform output
-	float*	wavDAC; //-V730_NOINIT this is initialized in the SID constructor
-
-	/// The DAC LUT for analog envelope output
-	float*	envDAC; //-V730_NOINIT this is initialized in the SID constructor
+	const VoiceTables*	tables = nullptr;
 
 	float	envLevel = 0.0f;
 
@@ -60,7 +61,7 @@ public:
 	* 3.43-7 V for the 6581 and 4.51-4.99 V for the 8580
 	* corresponding to envelope state 0 .. 255.
 	*
-	* The DAC tables hold normalized voltages: the waveform contribution is
+	* The tables hold normalized voltages: the waveform contribution is
 	* offset-centered around zero, the envelope scales it by 0..1, so the
 	* result spans roughly -0.5 .. 0.5
 	*
@@ -72,20 +73,20 @@ public:
 	{
 		for ( auto left = cycles; left; )
 		{
-			// DAC imperfections are emulated by using the digital output
-			// as an index into a DAC lookup table.
 			const auto	steady = envelopeGenerator.clockSteady ( left );
-			const auto	env = envLevel = envDAC[ envelopeGenerator.output () ];
+			const auto	env = envLevel = tables->envDac[ envelopeGenerator.output () ];
 
-			const auto	dac = wavDAC;
-			auto		level = 0.0f;
+			auto	level = 0;
 
-			waveformGenerator.clock ( steady, ring, env != 0.0f, [ & ] ( const unsigned int wav, const unsigned count ) sidinline_lambda
+			waveformGenerator.clock ( steady, ring, env != 0.0f, [ & ] ( const int lvl, const unsigned count ) sidinline_lambda
 			{
-				level += dac[ wav ] * float ( count );
+				level += lvl * int ( count );
 			} );
 
-			sum += level * env;
+			// The filter amplifies rounding errors, so they have to be the same everywhere
+			auto	product = float ( level ) * env;
+			sidkeepproduct ( product );
+			sum += product;
 
 			ring.clock ( steady );
 			left -= steady;
@@ -93,20 +94,37 @@ public:
 	}
 
 	/**
-	* Set the analog DAC emulation for waveform generator.
-	* Must be called before any operation.
+	* The same for a block of whole steps
 	*
-	* @param dac
+	* @param steps how many times 8 cycles, up to maxSteps
+	* @param input how the filter wants the analog output
+	* @param voltages gets its average over each step
+	* @param envelopes gets the envelope output at the end of each step, or nullptr
 	*/
-	void setWavDAC ( float* dac ) noexcept { wavDAC = dac; }
+	void clockSteps ( const unsigned steps, Oscillator::Phase ring, const FilterModelConfig::VoiceInput& input, int* const voltages, uint8_t* const envelopes ) noexcept
+	{
+		// The envelope doesn't depend on the waveform, so it goes first
+		float	scales[ maxSteps ];
+		int		offsets[ maxSteps ];
 
-	/**
-	* Set the analog DAC emulation for envelope.
-	* Must be called before any operation.
-	*
-	* @param dac
-	*/
-	void setEnvDAC ( float* dac ) noexcept { envDAC = dac; }
+		const auto	isSteady = clockEnvelope ( steps, input, scales, offsets, envelopes );
+
+		int	levels[ maxSteps ];
+		clockWaveform ( steps, ring, ! isSteady || scales[ 0 ] != 0.0f, levels );
+
+		if ( isSteady )
+			for ( auto i = 0u; i < steps; ++i )
+				voltages[ i ] = input.normalize ( float ( levels[ i ] ), scales[ 0 ], offsets[ 0 ] );
+		else
+			for ( auto i = 0u; i < steps; ++i )
+				voltages[ i ] = input.normalize ( float ( levels[ i ] ), scales[ i ], offsets[ i ] );
+	}
+
+	void setTables ( const VoiceTables& newTables ) noexcept
+	{
+		tables = &newTables;
+		waveformGenerator.setTables ( newTables );
+	}
 
 	/**
 	* Write control register.
@@ -128,7 +146,118 @@ public:
 		envelopeGenerator.reset ();
 	}
 
-	float getEnvLevel () const noexcept { return envLevel; }
+	float getEnvLevel () const noexcept { return envLevel * VoiceTables::levelOne; }
+
+private:
+	/**
+	* Clock the envelope only
+	*
+	* @param scales,offsets get what turns the level sum of each step into the voltage for the filter, only
+	*        the first ones with a steady envelope
+	* @return true if the envelope stays the same all the time
+	*/
+	[[ nodiscard ]] bool clockEnvelope ( const unsigned steps, const FilterModelConfig::VoiceInput& input, float* const scales, int* const offsets, uint8_t* const envelopes ) noexcept
+	{
+		constexpr auto	stepCycles = Oscillator::stepCycles;
+
+		const auto	average = input.scale / stepCycles;
+		const auto&	envDac = tables->envDac;
+
+		auto fill = [ & ] ( const unsigned from, const unsigned count, const float scale ) sidinline_lambda
+		{
+			const auto	envelope = envelopeGenerator.output ();
+
+			std::fill_n ( scales + from, count, scale );
+			std::fill_n ( offsets + from, count, input.offsets[ envelope ] );
+
+			if ( envelopes )
+				std::fill_n ( envelopes + from, count, envelope );
+		};
+
+		if ( envelopeGenerator.steadyCycles () >= steps * stepCycles ) [[ likely ]]
+		{
+			envelopeGenerator.skipSteady ( steps * stepCycles );
+
+			const auto	envelope = envelopeGenerator.output ();
+
+			envLevel = envDac[ envelope ];
+			scales[ 0 ] = envLevel * average;
+			offsets[ 0 ] = input.offsets[ envelope ];
+
+			if ( envelopes )
+				std::fill_n ( envelopes, steps, envelope );
+
+			return true;
+		}
+
+		for ( auto done = 0u; done < steps; )
+		{
+			if ( const auto count = std::min ( envelopeGenerator.steadyCycles () / stepCycles, steps - done ) )
+			{
+				envelopeGenerator.skipSteady ( count * stepCycles );
+
+				fill ( done, count, envDac[ envelopeGenerator.output () ] * average );
+				done += count;
+			}
+			else
+			{
+				// It can change in here
+				auto	sum = 0.0f;
+
+				for ( auto left = stepCycles; left; )
+				{
+					const auto	cycles = envelopeGenerator.clockSteady ( left );
+
+					// Not calculated together with the sum, that would be different on other CPUs
+					auto	product = envDac[ envelopeGenerator.output () ] * float ( cycles );
+					sidkeepproduct ( product );
+					sum += product;
+					left -= cycles;
+				}
+
+				fill ( done, 1, sum * ( average / stepCycles ) );
+				++done;
+			}
+		}
+
+		envLevel = envDac[ envelopeGenerator.output () ];
+
+		return false;
+	}
+
+	/**
+	* Clock the waveform only
+	*
+	* @param isAudible false = nobody needs the levels, only the state
+	* @param levels gets the sum of the levels in each step
+	*/
+	void clockWaveform ( const unsigned steps, Oscillator::Phase ring, const bool isAudible, int* const levels ) noexcept
+	{
+		constexpr auto	stepCycles = Oscillator::stepCycles;
+
+		for ( auto done = 0u; done < steps; )
+		{
+			auto	count = std::min ( waveformGenerator.regularCycles () / stepCycles, steps - done );
+
+			if ( count ) [[ likely ]]
+			{
+				waveformGenerator.clockSteps ( count, ring, isAudible, levels + done );
+			}
+			else
+			{
+				count = 1;
+				levels[ done ] = 0;
+
+				waveformGenerator.clock ( stepCycles, ring, isAudible, [ & ] ( const int level, const unsigned cycles ) sidinline_lambda
+				{
+					levels[ done ] += level * int ( cycles );
+				} );
+			}
+
+			ring.clock ( count * stepCycles );
+			done += count;
+		}
+	}
 };
 
 } // namespace reSIDfp

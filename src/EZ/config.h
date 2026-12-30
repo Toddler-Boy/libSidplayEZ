@@ -11,6 +11,15 @@
 	#define sidnoinline __attribute__((noinline))				// keeps rare cases out of the hot loops
 	#define sidmusttail [[ clang::musttail ]]					// a jump in front of a return, never a call
 #endif
+
+// ARM merges a product with the addition behind it and rounds once instead of twice. This keeps
+// them apart where the result has to be the same on every CPU. The x86 builds don't merge at all
+#if defined(__aarch64__) && ( defined(__clang__) || defined(__GNUC__) )
+	#define sidkeepproduct( x ) __asm__ ( "" : "+w" ( x ) )
+#else
+	#define sidkeepproduct( x )
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 	#define SID_X86 1
 	#if defined(_MSC_VER)

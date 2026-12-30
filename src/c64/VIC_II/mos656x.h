@@ -22,6 +22,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
 #include <cstdint>
 
 #include "lightpen.h"
@@ -57,6 +58,7 @@ private:
 		unsigned int rasterLines;
 		unsigned int cyclesPerLine;
 		ClockFunc clock;
+		uint64_t idleCycles;
 	};
 
 	static const model_data_t modelData[];
@@ -68,10 +70,13 @@ private:
 	static const int IRQ_LIGHTPEN = 1 << 3;
 
 	/// First line when we check for bad lines
-	static const unsigned int FIRST_DMA_LINE = 0x30;
+	static constexpr unsigned int FIRST_DMA_LINE = 0x30;
 
 	/// Last line when we check for bad lines
-	static const unsigned int LAST_DMA_LINE = 0xf7;
+	static constexpr unsigned int LAST_DMA_LINE = 0xf7;
+
+	/// Cycle # at which the VIC takes the bus in a bad line (BA goes low).
+	static constexpr unsigned int FETCH_CYCLE = 11;
 
 	/// Current model clock function.
 	ClockFunc clock;
@@ -84,6 +89,10 @@ private:
 
 	/// Number of cycles per line.
 	unsigned int cyclesPerLine;
+
+	/// One bit for each cycle of a line that has an event even when no sprite is active
+	uint64_t idleCycles;
+	unsigned int lastIdleCycle;
 
 	/// Number of raster lines.
 	unsigned int maxRasters;
@@ -103,6 +112,9 @@ private:
 	/// is the current line a bad line
 	bool isBadLine;
 
+	/// made one by a register write, it can hold the bus past the usual cycle then
+	bool isForcedBadLine;
+
 	/// Is rasterYIRQ condition true?
 	bool rasterYIRQCondition;
 
@@ -118,7 +130,7 @@ private:
 	/// masks for the IRQ flags
 	uint8_t irqMask;
 
-	/// Sleeping until the next line, because nothing happens in this one
+	/// Sleeping, because nothing happens before the next event but line changes
 	bool isAsleep = false;
 
 	/// Light pen
@@ -135,6 +147,13 @@ private:
 	EventCallback<MOS656X> rasterYIRQEdgeDetectorEvent;
 
 	EventCallback<MOS656X> lightpenTriggerEvent;
+
+	/**
+	* Clock up to the current cycle
+	*
+	* @return the cycles to the next event
+	*/
+	unsigned int step () noexcept;
 
 	event_clock_t clockPAL () noexcept;
 	event_clock_t clockNTSC () noexcept;
@@ -160,6 +179,8 @@ private:
 		if ( ! oldRasterYIRQCondition && rasterYIRQCondition )
 			activateIRQFlag ( IRQ_RASTER );
 	}
+
+	sidinline event_clock_t now () const noexcept	{	return eventScheduler.getTime ( eventScheduler.phase () );	}
 
 	void lightpenTrigger () noexcept
 	{
@@ -208,19 +229,60 @@ private:
 	sidinline unsigned int oldRasterY () const noexcept {	return ( rasterY > 0 ? rasterY : maxRasters ) - 1;	}
 
 	/**
-	* Does nothing but the raster line change until the next line? Known once the line
-	* and, on the first one, the vertical blank are dealt with
+	* The next line that has to do more at its start than to raise the line counter
 	*/
-	[[ nodiscard ]] sidinline bool isQuietLine () const noexcept
+	[[ nodiscard ]] sidinline unsigned int nextBusyLine () const noexcept
 	{
-		return lineCycle < 2 && ! vblanking && ! isBadLine && sprites.areIdle () && eventScheduler.canSkip ();
+		const auto	next = rasterY + 1;
+		const auto	irqLine = readRasterLineIRQ ();
+
+		auto	busy = maxRasters;
+
+		// The one after it has to end the condition
+		if ( irqLine >= rasterY )
+			busy = std::min ( busy, std::max ( irqLine, next ) );
+
+		// The display enable bit is checked in the first line and at its end
+		if ( rasterY <= FIRST_DMA_LINE )
+			busy = std::min ( busy, std::max ( FIRST_DMA_LINE, next ) );
+		else if ( areBadLinesEnabled )
+			busy = std::min ( { busy, next + ( ( yscroll - next ) & 7 ), LAST_DMA_LINE + 1 } );
+
+		return busy;
 	}
+
+	/**
+	* @return the cycles until something happens again, 0 = it could be right in the next one
+	*/
+	[[ nodiscard ]] sidinline unsigned int quietCycles () const noexcept
+	{
+		// The CPU gets the bus back here
+		constexpr auto	fetchEnd = 54u;
+
+		if ( vblanking || isForcedBadLine || ( lineCycle > 1 && lineCycle < FETCH_CYCLE ) || lineCycle > lastIdleCycle || ! sprites.areIdle () )
+			return 0;
+
+		if ( isBadLine && lineCycle < fetchEnd )
+			return ( lineCycle < FETCH_CYCLE ? FETCH_CYCLE : fetchEnd ) - lineCycle;
+
+		return ( nextBusyLine () - rasterY ) * cyclesPerLine - lineCycle;
+	}
+
+	/**
+	* Do what the events up to a given time would have done, had they not been left out
+	*/
+	void wakeUp ( event_clock_t time ) noexcept;
 
 	sidinline void sync () noexcept
 	{
+		if ( isAsleep )
+			wakeUp ( now () );
+
 		eventScheduler.cancel ( *this );
-		event ();
+		scheduleNext ( step () );
 	}
+
+	sidinline void scheduleNext ( const unsigned int delay ) noexcept	{	eventScheduler.schedule ( *this, delay - eventScheduler.phase (), EVENT_CLOCK_PHI1 );	}
 
 	/**
 	* Check for vertical blanking.
@@ -240,6 +302,7 @@ private:
 			areBadLinesEnabled = false;
 
 		isBadLine = false;
+		isForcedBadLine = false;
 
 		if ( ! vblanking )
 		{

@@ -24,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <tuple>
 
 #include "DigiMode.h"
 #include "MahoneyLevels.h"
@@ -92,6 +93,7 @@ void DigiCapture::setMode ( const DigiMode newMode ) noexcept
 	alpha = alphaFor ( cornerHz[ size_t ( mode ) ], sampleRate );
 
 	lp1 = lp2 = dc = carminaLp = 0.0f;
+	restingVolume = notResting;
 
 	rates = {};
 	prevPoke.fill ( 0 );
@@ -114,6 +116,7 @@ void DigiCapture::setScanMode ( const DigiMode newMode ) noexcept
 void DigiCapture::setSamplingRate ( const double samplingFrequency ) noexcept
 {
 	sampleRate = samplingFrequency;
+	restingVolume = notResting;
 
 	alpha = alphaFor ( cornerHz[ size_t ( mode ) ], sampleRate );
 	dcAlpha = alphaFor ( dcCornerHz, sampleRate );
@@ -125,7 +128,7 @@ void DigiCapture::setSamplingRate ( const double samplingFrequency ) noexcept
 //-----------------------------------------------------------------------------
 
 template <bool is6581>
-int8_t DigiCapture::capture ( const uint8_t* lastpoke, const Voice<is6581>* voice, const int mixedSample ) noexcept
+int8_t DigiCapture::captureLevel ( const uint8_t* lastpoke, const Voice<is6581>* voice, const int mixedSample ) noexcept
 {
 	// The raw display level per capture mode; the smoothing corner comes from
 	// the per-mode table, re-pitched to the sampling rate
@@ -304,12 +307,23 @@ int8_t DigiCapture::capture ( const uint8_t* lastpoke, const Voice<is6581>* voic
 			break;
 	}
 
-	return condition ( level );
+	const auto	before = std::tuple ( lp1, lp2, dc );
+	const auto	result = condition ( level );
+
+	if ( mode == DigiMode::nibble && before == std::tuple ( lp1, lp2, dc ) )
+	{
+		restingVolume = lastpoke[ 0x18 ];
+		restingSample = result;
+	}
+
+	return result;
 }
 //-----------------------------------------------------------------------------
 
 int8_t DigiCapture::condition ( const float level ) noexcept
 {
+	restingVolume = notResting;
+
 	if ( smooth ) [[ likely ]]
 	{
 		lp1 += alpha * ( level - lp1 );
@@ -330,7 +344,7 @@ int8_t DigiCapture::condition ( const float level ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-template int8_t DigiCapture::capture ( const uint8_t*, const Voice<true>*, int ) noexcept;
-template int8_t DigiCapture::capture ( const uint8_t*, const Voice<false>*, int ) noexcept;
+template int8_t DigiCapture::captureLevel ( const uint8_t*, const Voice<true>*, int ) noexcept;
+template int8_t DigiCapture::captureLevel ( const uint8_t*, const Voice<false>*, int ) noexcept;
 
 }

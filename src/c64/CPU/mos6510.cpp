@@ -243,6 +243,9 @@ void MOS6510::fetchNextOpcode () noexcept
 		interruptCycle = MOS6510::MAX;
 	else if ( interruptCycle != MOS6510::MAX )
 		interruptCycle = -MOS6510::MAX;
+
+	if ( interruptCycle == MOS6510::MAX && rdy ) [[ likely ]]
+		runInstructions ();
 }
 
 /**

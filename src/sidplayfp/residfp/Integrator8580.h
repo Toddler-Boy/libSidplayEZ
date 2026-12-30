@@ -24,6 +24,7 @@
 #include "FilterModelConfig8580.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cassert>
 
 namespace reSIDfp
@@ -50,9 +51,6 @@ namespace reSIDfp
 class Integrator8580 final
 {
 private:
-	int	vx = 0;
-	int	vc = 0;
-
 	uint16_t	nVgt;
 	uint16_t	n_dac;
 
@@ -65,16 +63,13 @@ public:
 		: fmc ( _fmc )
 		, opamp_rev_biased ( _fmc.getOpampRevPtr () + ( 1 << 15 ) )
 	{
-		vx = getRestingPoint ();
+		state.vx = getRestingPoint ();
 
 		setV ( 1.5 );
 	}
 
 	// Output with no charge on the capacitor, where input = output and no current flows
 	[[ nodiscard ]] int getRestingPoint () const noexcept { return opamp_rev_biased[ 0 ]; }
-
-	// No current flows with this input, however long and for any cutoff
-	[[ nodiscard ]] sidinline bool isAtRest ( const int64_t vi ) const noexcept { return vi == vx; }
 
 	/**
 	* Set Filter Cutoff resistor ratio.
@@ -103,8 +98,44 @@ public:
 
 	// 64 bit throughout, so nothing on the way to the result needs a conversion.
 	// cycles = how much time the step covers
-	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept
+	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept	{	return solve ( state, vi, cycles );	}
+
+	// The state from outside, a copy of it can stay in registers during a loop
+	struct State final
 	{
+		int	vx = 0;
+		int	vc = 0;
+
+		// No current flows with this input, however long and for any cutoff
+		[[ nodiscard ]] sidinline bool isAtRest ( const int64_t vi ) const noexcept { return vi == vx; }
+	};
+
+	// The input doesn't change the cutoff much
+	[[ nodiscard ]] static sidinline bool isQuiet ( const int64_t ) noexcept	{	return true;	}
+	[[ nodiscard ]] static sidinline bool isLoud ( const int64_t ) noexcept		{	return false;	}
+
+	/**
+	* Is the cutoff so low that a step of that many cycles is still a small one?
+	*/
+	[[ nodiscard ]] bool isSlow ( const int cycles ) const noexcept
+	{
+		// The part of an input change that arrives at the output with one step
+		constexpr auto	probe = 1024;
+		constexpr auto	limit = int ( 0.2 * probe );
+
+		State	rest { getRestingPoint (), 0 };
+
+		return std::abs ( solve ( rest, rest.vx + probe, cycles ) - getRestingPoint () ) <= limit;
+	}
+
+	[[ nodiscard ]] sidinline State getState () const noexcept			{	return state;	}
+	sidinline void setState ( const State& newState ) noexcept			{	state = newState;	}
+
+	[[ nodiscard ]] sidinline int64_t solve ( State& st, int64_t vi, int64_t cycles ) const noexcept
+	{
+		const auto	vx = st.vx;
+		const auto	vc = st.vc;
+
 		// Make sure we're not in subthreshold mode
 		assert ( vx < nVgt );
 
@@ -123,12 +154,15 @@ public:
 		assert ( tmp >= -( 1 << 15 ) && tmp < ( 1 << 15 ) );
 		const auto	newVx = int64_t ( opamp_rev_biased[ tmp ] );
 
-		vc = int ( newVc );
-		vx = int ( newVx );
+		st.vc = int ( newVc );
+		st.vx = int ( newVx );
 
 		// Return vo
 		return newVx - ( newVc >> 14 );
 	}
+
+private:
+	State	state;
 };
 
 } // namespace reSIDfp

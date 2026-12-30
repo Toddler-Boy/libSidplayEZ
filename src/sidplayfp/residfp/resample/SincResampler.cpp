@@ -23,30 +23,73 @@
 
 #include "SincResampler.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <execution>
-#include <algorithm>
+#include <mutex>
 #include <numbers>
+#include <numeric>
+#include <tuple>
+#include <utility>
 //-----------------------------------------------------------------------------
 
 namespace reSIDfp
 {
 
-void SincResampler::setup ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency, const bool heldInput ) noexcept
+// The fraction with the smallest denominator that's close enough
+std::pair<int, int> SincResampler::getRatio ( const double clockFrequency, const double samplingFrequency ) noexcept
 {
-	reset ();
+	constexpr auto	tolerance = 2e-5;
 
-	cyclesPerSample = int ( std::lround ( clockFrequency / samplingFrequency * positionOne ) );
+	const auto	ratio = clockFrequency / samplingFrequency;
+
+	for ( auto denominator = 1; ; ++denominator )
+		if ( const auto numerator = std::round ( ratio * denominator ); std::fabs ( numerator / denominator - ratio ) <= tolerance * ratio )
+			return { int ( numerator ), denominator };
+}
+//-----------------------------------------------------------------------------
+
+void SincResampler::setup ( const double clockFrequency, const double samplingFrequency, const double highestAccurateFrequency, const bool heldInput ) noexcept
+{
+	assert ( clockFrequency >= samplingFrequency );
+
+	// All chips and players use the same few rates
+	using Key = std::tuple<double, double, double, bool>;
+
+	static std::mutex	lock;
+	static std::vector<std::pair<Key, std::shared_ptr<const Fir>>>	cache;
+
+	const auto	key = Key ( clockFrequency, samplingFrequency, highestAccurateFrequency, heldInput );
+
+	const std::lock_guard	guard ( lock );
+
+	auto	it = std::ranges::find ( cache, key, &std::pair<Key, std::shared_ptr<const Fir>>::first );
+	if ( it == cache.end () )
+		it = cache.insert ( cache.end (), { key, buildFir ( clockFrequency, samplingFrequency, highestAccurateFrequency, heldInput ) } );
+
+	fir = it->second;
+
+	// Never less than the filter needs to forget what came before
+	const auto	inputs = std::accumulate ( fir->gaps.begin (), fir->gaps.end (), 0 );
+	round = unsigned ( inputs * ( fir->taps / inputs + 1 ) );
+
+	reset ();
+}
+//-----------------------------------------------------------------------------
+
+std::shared_ptr<const SincResampler::Fir> SincResampler::buildFir ( const double clockFrequency, const double samplingFrequency, const double highestAccurateFrequency, const bool heldInput )
+{
+	const auto	[ inputs, phases ] = getRatio ( clockFrequency, samplingFrequency );
+
+	auto	result = std::make_shared<Fir> ();
+	auto&	taps = result->taps;
 
 	// 16 bits -> -96dB stopband attenuation.
 	constexpr auto	BITS = 16;
 	const auto	A = -20.0 * std::log10 ( 1.0 / ( 1 << BITS ) );
 
 	// A fraction of the bandwidth is allocated to the transition band, which we double because we design the filter to transition halfway at Nyquist
-	// The slower side sets the band
-	const auto	bandFrequency = std::min ( clockFrequency, samplingFrequency );
-	const auto	dw = ( 1.0 - 2.0 * highestAccurateFrequency / bandFrequency ) * std::numbers::pi * 2.0;
+	const auto	dw = ( 1.0 - 2.0 * highestAccurateFrequency / samplingFrequency ) * std::numbers::pi * 2.0;
 
 	constexpr auto I0 = [] ( double x )
 	{
@@ -83,7 +126,7 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 	// http://www.mathworks.com/help/signal/ref/kaiserord.html
 	const auto	beta = 0.1102 * ( A - 8.7 );
 	const auto	I0beta = I0 ( beta );
-	const auto	cyclesPerSampleD = clockFrequency / bandFrequency;
+	const auto	cyclesPerSampleD = double ( inputs ) / phases;
 	const auto	r_cyclesPerSampleD = 1.0 / cyclesPerSampleD;
 
 	{
@@ -97,48 +140,33 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 		// The filter length is equal to the filter order + 1.
 		// The filter length must be an odd number (sinc is symmetric with respect to
 		// x = 0).
-		firN = int ( ( N * cyclesPerSampleD ) + 1 ) | 1;
+		taps = int ( ( N * cyclesPerSampleD ) + 1 ) | 1;
 
-		// Room for the neighbors the roll-off mixes in
+		// Room for the input to last a while
 		if ( heldInput )
-			firN += 2;
+			taps += 2;
 
 		// Check whether the sample ring buffer would overflow.
-		assert ( firN < RINGSIZE );
-
-		rowLength = ( firN + kernelStep - 1 ) / kernelStep * kernelStep;
-
-		// Error is bounded by err < 1.234 / L^2, so L = sqrt(1.234 / (2^-16)) = sqrt(1.234 * 2^16).
-		firRES = int ( std::ceil ( std::sqrt ( 1.234 * ( 1 << BITS ) ) * r_cyclesPerSampleD ) );
-
-		// firN*firRES represent the total resolution of the sinc sampling. JOS
-		// recommends a length of 2^BITS, but we don't quite use that good a filter.
-		// The filter test program indicates that the filter performs well, though.
+		assert ( taps < RINGSIZE );
 	}
 
-	// Allocate memory for FIR table
-	firTable.assign ( size_t ( firRES ) * size_t ( rowLength ), 0 );
+	result->rowLength = ( taps + kernelStep - 1 ) / kernelStep * kernelStep;
+	result->phases = phases;
+	result->rows.assign ( size_t ( phases ) * size_t ( result->rowLength ), 0 );
 
 	// The cutoff frequency is midway through the transition band, in effect the same as Nyquist
 	constexpr auto	wc = std::numbers::pi;
 
 	// Calculate the sinc tables
-	const auto	scale = 32768.0 * wc * r_cyclesPerSampleD / std::numbers::pi;
+	// As fine as the largest coefficient allows
+	result->fractionBits = cyclesPerSampleD > 2.0 ? 16 : 15;
+
+	const auto	scale = double ( 1 << result->fractionBits ) * wc * r_cyclesPerSampleD / std::numbers::pi;
 
 	// We're not interested in the fractional part so use int division before converting to double
-	const auto	tmp = firN / 2;
-	const auto	firN_2 = double ( tmp );
+	const auto	center = double ( taps / 2 );
 
-	// A held input rolls off as sin(x)/x. Mixing in both neighbors does the same, set
-	// to meet it at the end of the passband
-	auto	neighbor = 0.0;
-	if ( heldInput )
-	{
-		const auto	x = std::numbers::pi * highestAccurateFrequency / clockFrequency;
-		neighbor = ( 1.0 - std::sin ( x ) / x ) / ( 2.0 * ( 1.0 - std::cos ( 2.0 * x ) ) );
-	}
-
-	const auto	halfWindow = heldInput ? firN_2 - 1.0 : firN_2;
+	const auto	halfWindow = heldInput ? center - 1.0 : center;
 
 	auto windowedSinc = [ & ] ( const double x )
 	{
@@ -151,27 +179,46 @@ void SincResampler::setup ( double clockFrequency, double samplingFrequency, dou
 		return sincWt * kaiserXt;
 	};
 
-	for ( auto i = 0; i < firRES; i++ )
+	// An input that's held until the next one goes in with the average over that time, by Gauss with
+	// three points
+	auto overOneInput = [ & ] ( const double x )
 	{
-		const auto	row = firTable.data () + i * rowLength;
-		const auto	jPhase = double ( i ) / firRES + firN_2;
+		static const auto	distance = std::sqrt ( 0.6 ) / 2.0;
 
-		for ( auto j = 0; j < firN; j++ )
+		return ( 8.0 * windowedSinc ( x ) + 5.0 * ( windowedSinc ( x - distance ) + windowedSinc ( x + distance ) ) ) / 18.0;
+	};
+
+	for ( auto output = 0; output < phases; ++output )
+	{
+		// Where this output lies, in inputs
+		const auto	position = int64_t ( output ) * inputs;
+		const auto	next = position + inputs;
+
+		result->gaps.push_back ( int ( next / phases - position / phases ) );
+
+		const auto	row = result->rows.data () + output * result->rowLength;
+		const auto	middle = double ( position % phases ) / phases + center;
+
+		for ( auto j = 0; j < taps; j++ )
 		{
-			const auto	x = j - jPhase;
+			const auto	x = j - middle;
 
-			const auto	value = ( 1.0 - 2.0 * neighbor ) * windowedSinc ( x ) + neighbor * ( windowedSinc ( x - 1.0 ) + windowedSinc ( x + 1.0 ) );
+			const auto	value = heldInput ? overOneInput ( x ) : windowedSinc ( x );
 
 			row[ j ] = int16_t ( std::lround ( scale * value ) );
 		}
 	}
+
+	return result;
 }
 //-----------------------------------------------------------------------------
 
-void SincResampler::reset ( const int skippedInputs ) noexcept
+void SincResampler::reset () noexcept
 {
 	std::ranges::fill ( sample, 0 );
-	sampleOffset = skippedInputs * positionOne;
+	sampleIndex = 0;
+	phase = 0;
+	untilOutput = 1;
 }
 //-----------------------------------------------------------------------------
 

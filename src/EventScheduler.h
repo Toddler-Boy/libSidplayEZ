@@ -66,8 +66,11 @@ private:
 	// EventScheduler's current clock.
 	event_clock_t currentTime = 0;
 
-	// Where run () ends, 0 outside of it
+	// How far an event may move the time on by itself, 0 outside of the run functions
 	event_clock_t runEnd = 0;
+
+	// How many events runCounted () may still fire, 0 outside of the start-up
+	unsigned int eventsLeft = 0;
 
 	/**
 	* Scan the event queue and schedule event for execution.
@@ -146,6 +149,7 @@ public:
 	{
 		firstEvent = nullptr;
 		currentTime = 0;
+		eventsLeft = 0;
 	}
 
 	/**
@@ -174,9 +178,53 @@ public:
 	}
 
 	/**
-	* May events that change nothing be left out? The start-up counts them, so not there.
+	* Start counting: runCounted () stops for good after that many events.
 	*/
-	[[ nodiscard ]] sidinline bool canSkip () const noexcept { return runEnd != 0; }
+	void setEventCount ( const unsigned int events ) noexcept	{	eventsLeft = events;	}
+
+	/**
+	* Fire the events of about that many cycles, up to the last counted one. Events that are left
+	* out count as well.
+	*
+	* @return true when there are more to come
+	*/
+	bool runCounted ( const unsigned int cycles ) noexcept
+	{
+		const auto	blockEnd = firstEvent->triggerTime + 2 * event_clock_t ( cycles );
+
+		while ( eventsLeft && firstEvent->triggerTime < blockEnd )
+		{
+			const auto	start = firstEvent->triggerTime;
+
+			// An event that goes on by itself would have fired in each of these cycles
+			--eventsLeft;
+			runEnd = std::min ( blockEnd, start + 2 * event_clock_t ( eventsLeft ) + 1 );
+
+			clock ();
+
+			eventsLeft -= (unsigned int)( ( currentTime - start ) >> 1 );
+		}
+
+		runEnd = 0;
+		return eventsLeft != 0;
+	}
+
+	/**
+	* May the events of that many cycles be left out? Not when the last counted one could be among them.
+	*/
+	[[ nodiscard ]] sidinline bool canSkip ( const unsigned int cycles ) const noexcept
+	{
+		constexpr auto	maxEventsPerCycle = 8u;
+
+		return ! eventsLeft || eventsLeft > maxEventsPerCycle * cycles;
+	}
+
+	[[ nodiscard ]] sidinline bool isCounting () const noexcept	{	return eventsLeft != 0;	}
+
+	/**
+	* Account for events that were left out.
+	*/
+	sidinline void countSkipped ( const unsigned int events ) noexcept	{	eventsLeft -= events;	}
 
 	/**
 	* Move on by a cycle, for an event that would only fire again then.
@@ -195,15 +243,22 @@ public:
 	}
 
 	/**
+	* How many times would nextCycle () work?
+	*/
+	[[ nodiscard ]] sidinline int freeCycles () const noexcept	{	return int ( ( std::min ( runEnd, firstEvent->triggerTime ) - currentTime - 1 ) >> 1 );	}
+
+	/**
+	* Move on by that many cycles or less
+	*/
+	sidinline void skipCycles ( const int cycles ) noexcept		{	currentTime += 2 * event_clock_t ( cycles );	}
+
+	/**
 	* Move on by as many rounds of a loop as fit in front of the next event.
 	*
 	* @param cycles the length of a round
 	*/
 	sidinline void skipRounds ( const unsigned int cycles ) noexcept
 	{
-		if ( ! canSkip () )
-			return;
-
 		const auto	round = 2 * event_clock_t ( cycles );
 		const auto	limit = std::min ( runEnd, firstEvent->triggerTime );
 

@@ -335,6 +335,8 @@ protected:
 
 			hpIntegrator.setVw ( Vw );
 			bpIntegrator.setVw ( Vw );
+
+			this->isSlow = hpIntegrator.isSlow ( this->slowStepCycles );
 		}
 	}
 
@@ -345,10 +347,10 @@ public:
 		, hpIntegrator ( fmc6581 )
 		, bpIntegrator ( fmc6581 )
 	{
-		// The Filter base constructor ran before fmc6581 was constructed, so
-		// getVolume()/getResonance() returned nullptr at that point.  Re-fetch
-		// now that fmc6581 (and its shared tables) are fully initialised.
-		this->volume    = fmc6581.getVolume ();
+		// The base class is constructed before the model configuration, so it can't do this
+		this->mixer = fmc6581.getMixer ();
+		this->summer = fmc6581.getSummer ();
+		this->volume = fmc6581.getVolume ();
 		this->resonance = fmc6581.getResonance ();
 
 		this->Vbp = this->Vlp = hpIntegrator.getRestingPoint ();
@@ -363,87 +365,184 @@ public:
 		delete[] f0_dac;
 	}
 
-	// voices = average over the given cycles, the filter takes one step for all of them
-	[[ nodiscard ]] sidinline uint16_t clock ( float voice1, float voice2, float voice3, uint8_t env1, uint8_t env2, uint8_t env3, [[ maybe_unused ]] unsigned cycles ) noexcept
+	/**
+	* Its DC gets removed where a voice bleeds from the filter into the mixer
+	*/
+	[[ nodiscard ]] sidinline bool needsEnvelope ( const int voice ) const noexcept	{	return useFilter && ( this->filterModeRouting >> voice & 1 );	}
+
+	/**
+	* How the voices have to come in
+	*/
+	[[ nodiscard ]] sidinline const FilterModelConfig::VoiceInput& getVoiceInput () const noexcept	{	return fmc6581.getVoiceInput ();	}
+
+	/**
+	* Clock a number of steps
+	*
+	* @param cycles the length of each step, up to 8
+	* @param next gets the output of each step
+	*/
+	template <typename Steps, typename Fn>
+	sidinline void clock ( const Steps& steps, const unsigned count, const unsigned cycles, Fn&& next ) noexcept
 	{
 		constexpr int	leakMutedV3 = static_cast<int>( 0.02 * ( 1 << 12 ) );	// muted voice3 transistor leak
 
-		const auto	dc3 = fmc6581.getNormalizedVoiceDC ( env3 );
-		const auto	V3 = fmc6581.getNormalizedVoice ( voice3, env3 );
-		const int	v3FactorArr[ 2 ] = { 1 << 12, leakMutedV3 };
+		// The voices, straight into the mixer or into the filter
+		int	mixed[ Steps::maxSteps ];
+		int	filtered[ Steps::maxSteps ];
+
+		const auto	routing = useFilter ? this->filterModeRouting : 0;
+
+		std::fill_n ( mixed, count, routing & 8 ? 0 : this->Ve );
+		std::fill_n ( filtered, count, routing & 8 ? this->Ve : 0 );
+
+		for ( auto v = 0; v < 3; ++v )
+		{
+			const auto	target = ( routing >> v ) & 1 ? filtered : mixed;
+
+			if ( v == 2 && this->voice3LeakIdx )
+				for ( auto i = 0u; i < count; ++i )
+					target[ i ] += ( steps.voltages[ v ][ i ] * leakMutedV3 ) >> 12;
+			else
+				for ( auto i = 0u; i < count; ++i )
+					target[ i ] += steps.voltages[ v ][ i ];
+		}
+
+		const auto	volumes = this->currentVolume;
+		const auto	mixer = this->currentMixer;
 
 		if constexpr ( ! useFilter )
 		{
-			const auto	Vsum = fmc6581.getNormalizedVoice ( voice1, env1 )
-							 + fmc6581.getNormalizedVoice ( voice2, env2 )
-							 + ( ( V3 * v3FactorArr[ this->voice3LeakIdx ] ) >> 12 )
-							 + this->Ve;
-
-			return this->currentVolume[ this->currentMixer[ Vsum ] ];
+			for ( auto i = 0u; i < count; ++i )
+				next ( volumes[ mixer[ mixed[ i ] ] ] );
 		}
 		else
 		{
-			constexpr int	leakInputInt  = static_cast<int>( 0.06 * ( 1 << 12 ) );	// filter input bleed into mixer
+			// Filter input bleeds into the mixer, without its DC
+			constexpr auto	leakInput = static_cast<int>( 0.06 * ( 1 << 12 ) );
 
-			const auto	routing = this->filterModeRouting;
+			const auto	hasInput = ( routing & 0x0F ) != 0;
 
-			const auto	dc1 = fmc6581.getNormalizedVoiceDC ( env1 );
-			const auto	dc2 = fmc6581.getNormalizedVoiceDC ( env2 );
-//			const auto	dcE = fmc6581.getNormalizedVoiceDC ( 0 );
+			if ( hasInput )
+				for ( auto i = 0u; i < count; ++i )
+				{
+					auto	inputDC = 0;
+					for ( auto v = 0; v < 3; ++v )
+						if ( ( routing >> v ) & 1 )
+							inputDC += fmc6581.getNormalizedVoiceDC ( steps.envelopes[ v ][ i ] );
 
-			// index 0 = unfiltered (mixer), index 1 = filtered (filter input)
-			// filterInputDC is accumulated alongside Vsum to reuse the extracted flt bits
-			int	Vsum[ 2 ] = { 0, 0 };
-			int	filterInputDC = 0;
+					mixed[ i ] = std::max ( mixed[ i ] + ( ( ( filtered[ i ] - inputDC ) * leakInput ) >> 12 ), 0 );
+				}
 
-			const auto	flt1 = routing & 1;
-			Vsum[ flt1 ]  = fmc6581.getNormalizedVoice ( voice1, env1 );
-			filterInputDC += dc1 & -flt1;
+			const auto	summer = this->currentSummer;
+			const auto	resonance = this->currentResonance;
 
-			const auto	flt2 = ( routing >> 1 ) & 1;
-			Vsum[ flt2 ] += fmc6581.getNormalizedVoice ( voice2, env2 );
-			filterInputDC += dc2 & -flt2;
+			auto	Vlp = int64_t ( this->Vlp );
+			auto	Vbp = int64_t ( this->Vbp );
+			auto	Vhp = int64_t ( this->Vhp );
 
-			const auto	flt3 = ( routing >> 2 ) & 1;
-			Vsum[ flt3 ] += ( V3 * v3FactorArr[ this->voice3LeakIdx ] ) >> 12;
-			filterInputDC += dc3 & -flt3;
+			auto	hp = hpIntegrator.getState ();
+			auto	bp = bpIntegrator.getState ();
+			auto	settled = this->settled;
 
-			const auto	fltE = ( routing >> 3 ) & 1;
-			Vsum[ fltE ] += this->Ve;
-//			filterInputDC += dcE & -fltE;	// seems unecessary
+			auto highPass = [ & ] ( const int64_t input ) sidinline_lambda	{	return int64_t ( summer[ resonance[ Vbp ] + input + Vlp ] );	};
 
-			Vsum[ 0 ] += ( ( Vsum[ 1 ] - filterInputDC ) * leakInputInt ) >> 12;
-			if ( Vsum[ 0 ] < 0 ) [[unlikely]]
-				Vsum[ 0 ] = 0;
-
-			// Apply filter
-			if ( ! this->settled )
+			// Vhp has to be up to date
+			auto integrate = [ & ] ( const int64_t stepCycles ) sidinline_lambda
 			{
-				const auto	lVhp = int64_t ( this->currentSummer[ ( int64_t ( this->currentResonance[ this->Vbp ] ) + Vsum[ 1 ] ) + this->Vlp ] );
-				const auto	lVbp = hpIntegrator.solve ( lVhp, cycles );
-				const auto	lVlp = bpIntegrator.solve ( lVbp, cycles );
+				const auto	oldVbp = Vbp;
+				const auto	oldVlp = Vlp;
 
-				if ( ! ( routing & 0x0F ) )
-					this->settled = lVbp == this->Vbp && lVlp == this->Vlp && hpIntegrator.isAtRest ( lVhp ) && bpIntegrator.isAtRest ( lVbp );
+				Vbp = hpIntegrator.solve ( hp, Vhp, stepCycles );
+				Vlp = bpIntegrator.solve ( bp, Vbp, stepCycles );
 
-				this->Vhp = int ( lVhp );
-				this->Vbp = int ( lVbp );
-				this->Vlp = int ( lVlp );
+				if ( ! hasInput )
+					settled = Vbp == oldVbp && Vlp == oldVlp && hp.isAtRest ( Vhp ) && bp.isAtRest ( Vbp );
+			};
+
+			auto takeStep = [ & ] ( const int64_t input ) sidinline_lambda
+			{
+				Vhp = highPass ( input );
+
+				if ( hpIntegrator.isLoud ( Vhp ) ) [[ unlikely ]]
+				{
+					for ( auto left = cycles; left; --left )
+					{
+						integrate ( 1 );
+						Vhp = highPass ( input );
+					}
+				}
+				else
+				{
+					integrate ( cycles );
+				}
+			};
+
+			// All bits set = this output goes into the mix
+			const auto	mixLp = -int64_t ( ( routing >> 4 ) & 1 );
+			const auto	mixBp = -int64_t ( ( routing >> 5 ) & 1 );
+			const auto	mixHp = -int64_t ( ( routing >> 6 ) & 1 );
+
+			// The offset belongs to the filter outputs and not to the voices
+			const auto	gain = filterGain;
+			const auto	offset = routing & 0x70 ? filterOffset : 0;
+
+			// The low-pass and the band-pass are ahead of time by half a step. The average of before and after
+			// a step isn't, which takes the filter much closer to one with a step per cycle
+			auto smoothOutputs = [ & ] () sidinline_lambda	{	return ( Vlp & mixLp ) + ( Vbp & mixBp );	};
+
+			auto play = [ & ] ( const int voices, const int64_t smooth ) sidinline_lambda
+			{
+				const auto	outputs = ( ( smooth + ( Vhp & mixHp ) ) * gain + offset ) >> 12;
+
+				next ( volumes[ mixer[ voices + outputs ] ] );
+			};
+
+			auto	i = 0u;
+
+			auto playStep = [ & ] ( const unsigned index ) sidinline_lambda
+			{
+				const auto	before = smoothOutputs ();
+
+				if ( ! settled )
+					takeStep ( filtered[ index ] );
+
+				play ( mixed[ index ], ( before + smoothOutputs () ) >> 1 );
+			};
+
+			// The high-pass needs every step, the others are smooth enough with a low cutoff
+			if ( this->isSlow && ! mixHp )
+			{
+				for ( ; i + 1 < count && ! settled; i += 2 )
+				{
+					Vhp = highPass ( ( filtered[ i ] + filtered[ i + 1 ] ) >> 1 );
+
+					if ( hpIntegrator.isQuiet ( Vhp ) && hpIntegrator.isQuiet ( Vbp ) ) [[ likely ]]
+					{
+						const auto	before = smoothOutputs ();
+						integrate ( 2 * cycles );
+
+						play ( mixed[ i ], before );
+						play ( mixed[ i + 1 ], ( before + smoothOutputs () ) >> 1 );
+					}
+					else
+					{
+						playStep ( i );
+						playStep ( i + 1 );
+					}
+				}
 			}
 
-			// Mix filter outputs, the offset belongs to them and not to the voices
-			if ( routing & 0x70 )
-			{
-				int	VfltSum[ 2 ] = { 0, 0 };
+			for ( ; i < count; ++i )
+				playStep ( i );
 
-				VfltSum[ ( routing >> 4 ) & 1 ]  = this->Vlp;
-				VfltSum[ ( routing >> 5 ) & 1 ] += this->Vbp;
-				VfltSum[ ( routing >> 6 ) & 1 ] += this->Vhp;
+			this->settled = settled;
 
-				Vsum[ 0 ] += ( VfltSum[ 1 ] * this->filterGain + this->filterOffset ) >> 12;
-			}
+			this->Vlp = int ( Vlp );
+			this->Vbp = int ( Vbp );
+			this->Vhp = int ( Vhp );
 
-			return this->currentVolume[ this->currentMixer[ Vsum[ 0 ] ] ];
+			hpIntegrator.setState ( hp );
+			bpIntegrator.setState ( bp );
 		}
 	}
 
@@ -468,8 +567,9 @@ public:
 	void setFilter_uCoxAndCap ( double uCox, bool oldCap ) noexcept
 	{
 		fmc6581.setFilter_uCoxAndCap ( uCox, oldCap );
-		hpIntegrator.refreshSnakeFactor ();
-		bpIntegrator.refreshSnakeFactor ();
+		hpIntegrator.refresh ();
+		bpIntegrator.refresh ();
+		updatedCenterFrequency ();
 	}
 
 	/**
@@ -498,6 +598,9 @@ public:
 	void setFilterSaturation ( double saturation ) noexcept
 	{
 		fmc6581.setVcrSaturation ( saturation );
+		hpIntegrator.refresh ();
+		bpIntegrator.refresh ();
+		updatedCenterFrequency ();
 	}
 
 	/**

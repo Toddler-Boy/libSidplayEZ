@@ -51,7 +51,7 @@ void Mixer::resetBufs () noexcept
 		chp->setBufferPos ( 0 );
 
 	if ( m_soundExpander )
-		m_soundExpander->setBufferPos ( 0 );
+		m_soundExpander->dropSamples ();
 }
 //-----------------------------------------------------------------------------
 

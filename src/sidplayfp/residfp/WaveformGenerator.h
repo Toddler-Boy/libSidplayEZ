@@ -22,7 +22,11 @@
 */
 
 #include <algorithm>
+#include <array>
 #include <vector>
+
+#include "VoiceTables.h"
+#include "WaveformCalculator.h"
 
 #include "../../EZ/config.h"
 
@@ -193,11 +197,13 @@ template <bool is6581>
 class WaveformGenerator final
 {
 private:
-	std::vector<int16_t>*	model_wave = nullptr;
-	std::vector<int16_t>*	model_pulldown = nullptr;
+	const VoiceTables*	tables = nullptr;
 
-	int16_t*	wave = nullptr;
-	int16_t*	pulldown = nullptr;
+	// What the current waveform needs of them
+	const int16_t*	wave = nullptr;
+	const int16_t*	pulldown = nullptr;
+	const int*		waveLevels = nullptr;
+	int				lowLevel = 0;
 
 	// PWout = (PWn/40.95)%
 	unsigned int pw = 0;
@@ -206,6 +212,10 @@ private:
 
 	/// Shift register is latched when transitioning to shift phase 1.
 	unsigned int shift_latch;
+
+	/// Shifts the register still has to do. Only the noise needs it up to date, so it's never
+	/// behind with that waveform or with the test bit
+	unsigned int pendingShifts = 0;
 
 	/// Emulation of pipeline causing bit 19 to clock the shift register.
 	int shift_pipeline = 0;
@@ -465,14 +475,18 @@ private:
 		{
 			// Start shift phase 1
 			test_or_reset = false;
-			shift_latch = shift_register;
+			shift_latch = shift_register;	// catchUp () does it again if there's more to come
 		}
 
 		shift_pipeline = std::max ( cyclesLeft, 0 );
 		if ( shift_pipeline )
 			return cycles;
 
-		shift_phase2 ( waveform, waveform );
+		if ( waveform < 8 )
+			++pendingShifts;
+		else
+			shift_phase2 ( waveform, waveform );
+
 		return shiftCycle - 1;
 	}
 
@@ -490,14 +504,31 @@ private:
 			shift_register_reset = is6581 ? leakage_sr_fade : SHIFT_REGISTER_FADE_8580R5;
 	}
 
+	void selectTables () noexcept
+	{
+		const auto	pulldownIndex = WaveformCalculator::getPulldownIndex ( waveform );
+
+		wave = WaveformCalculator::getWaveTable ().data () + ( ( waveform & 3 ) << 12 );
+		pulldown = pulldownIndex < 0 ? nullptr : tables->pulldown->data () + ( pulldownIndex << 12 );
+		waveLevels = tables->waveLevels[ waveform & 7 ].data ();
+		lowLevel = tables->lowLevels[ waveform & 7 ];
+	}
+
 	void updateMsbPulldown () noexcept
 	{
 		msb_pulldown = ( waveform & 0x2 ) && ! ( sawPulseUltra && waveform == 0x6 );
 	}
 
 public:
-	void setWaveformModels ( std::vector<int16_t>& models )	noexcept	{	model_wave = &models;		}
-	void setPulldownModels ( std::vector<int16_t>& models )	noexcept	{	model_pulldown = &models;	}
+	/**
+	* The current waveform goes on with the new tables
+	*/
+	void setTables ( const VoiceTables& newTables ) noexcept
+	{
+		tables = &newTables;
+		selectTables ();
+	}
+
 	void setSawPulseUltra ( bool enabled ) noexcept						{	sawPulseUltra = enabled;	updateMsbPulldown ();	}
 
 	/**
@@ -641,6 +672,8 @@ public:
 	*/
 	void writeCONTROL_REG ( uint8_t control ) noexcept
 	{
+		catchUp ();
+
 		const auto	waveform_prev = waveform;
 		const auto	test_prev = test;
 
@@ -653,23 +686,7 @@ public:
 
 		if ( waveform != waveform_prev ) [[ unlikely ]]
 		{
-			auto	modWave = model_wave->data ();
-			auto	modPulldown = model_pulldown->data ();
-
-			// Set up waveform tables
-			wave = &modWave[ ( waveform & 0x3 ) << 12 ];
-
-			// We assume the combinations including noise behave the same as without
-			switch ( waveform & 0x7 )
-			{
-				case 3:     pulldown = &modPulldown[ 0 << 12 ];									break;
-				case 4:     pulldown = ( waveform & 0x8 ) ? &modPulldown[ 4 << 12 ] : nullptr;	break;
-				case 5:     pulldown = &modPulldown[ 1 << 12 ];									break;
-				case 6:     pulldown = &modPulldown[ 2 << 12 ];									break;
-				case 7:     pulldown = &modPulldown[ 3 << 12 ];									break;
-				default:    pulldown = nullptr;													break;
-			}
-
+			selectTables ();
 			updateMsbPulldown ();
 
 			// no_noise and no_pulse are used in set_waveform_output() as bitmasks to
@@ -781,6 +798,7 @@ public:
 		shift_phase2 ( 0, 0 );
 
 		shift_pipeline = 0;
+		pendingShifts = 0;
 
 		waveform_output = 0;
 		floating_output_ttl = 0;
@@ -893,6 +911,8 @@ public:
 	*/
 	sidnoinline void clockSingly ( const unsigned cycles, Phase ring, unsigned int* const levels ) noexcept
 	{
+		catchUp ();
+
 		for ( auto i = 0u; i < cycles; ++i )
 		{
 			clock ();
@@ -920,13 +940,15 @@ public:
 		// With the top bit low all the way there's nothing to pull down
 		const auto	isPulled = isPullingDown () && ( ( accumulator | ( accumulator + freq * cycles ) ) & 0x800000 );
 
+		const auto	dac = tables->oscDac.data ();
+
 		if ( test || waveform > 8 || isPulled || isFading || isTriggeredTwice ) [[ unlikely ]]
 		{
 			unsigned int	levels[ 8 ];
 			clockSingly ( cycles, ring, levels );
 
 			for ( auto i = 0u; i < cycles; ++i )
-				play ( levels[ i ], 1u );
+				play ( dac[ levels[ i ] ], 1u );
 			return;
 		}
 
@@ -945,7 +967,7 @@ public:
 		switch ( waveform )
 		{
 			case 0:
-				play ( waveform_output, cycles );
+				play ( dac[ waveform_output ], cycles );
 
 				if ( floating_output_ttl )
 					floating_output_ttl -= cycles;
@@ -959,17 +981,17 @@ public:
 				if ( firstPulse == lastPulse && pulseAt ( second ) == lastPulse && second <= previous ) [[ likely ]]
 				{
 					// No edge in between, or a lone cycle
-					play ( lastPulse, cycles );
+					play ( dac[ lastPulse ], cycles );
 				}
 				else
 				{
-					play ( firstPulse, 1u );
+					play ( dac[ firstPulse ], 1u );
 
 					auto	acc = start;
 					for ( auto i = 1u; i < cycles; ++i )
 					{
 						acc = ( acc + freq ) & 0xffffff;
-						play ( pulseAt ( acc ), 1u );
+						play ( dac[ pulseAt ( acc ) ], 1u );
 					}
 				}
 
@@ -978,10 +1000,10 @@ public:
 			}
 
 			case 8:
-				play ( oldNoise, noiseCycles );
+				play ( dac[ oldNoise ], noiseCycles );
 
 				if ( noiseCycles < cycles )
-					play ( noise_output, cycles - noiseCycles );
+					play ( dac[ noise_output ], cycles - noiseCycles );
 
 				waveform_output = osc3 = noise_output;
 				return;
@@ -1005,48 +1027,19 @@ public:
 
 		if ( isAudible ) [[ likely ]]
 		{
+			const auto	levels = waveLevels;
+
 			auto	acc = start;
+			auto	modulator = ring;
+			auto	pulse = firstPulse;
 
-			if ( no_pulse && ! ringMask ) [[ likely ]]
+			for ( auto i = 0u; i < cycles; ++i )
 			{
-				if ( ! pull ) [[ likely ]]
-					for ( auto i = 0u; i < cycles; ++i )
-					{
-						acc = ( acc + step ) & 0xffffff;
-						play ( (unsigned int)table[ acc >> 12 ], 1u );
-					}
-				else
-					for ( auto i = 0u; i < cycles; ++i )
-					{
-						acc = ( acc + step ) & 0xffffff;
-						play ( (unsigned int)pull[ table[ acc >> 12 ] ], 1u );
-					}
-			}
-			else if ( pull && ! ringMask )
-			{
-				auto	pulse = firstPulse;
+				acc = ( acc + step ) & 0xffffff;
+				modulator.clock ( 1 );
 
-				for ( auto i = 0u; i < cycles; ++i )
-				{
-					acc = ( acc + step ) & 0xffffff;
-					play ( (unsigned int)pull[ (unsigned int)table[ acc >> 12 ] & pulse ], 1u );
-					pulse = pulseAt ( acc );
-				}
-			}
-			else
-			{
-				auto	pulse = firstPulse;
-				auto	modulator = ring;
-
-				for ( auto i = 0u; i < cycles; ++i )
-				{
-					acc = ( acc + step ) & 0xffffff;
-					modulator.clock ( 1 );
-
-					play ( pulled ( waveAt ( acc, modulator.accumulator ) & pulse ), 1u );
-
-					pulse = no_pulse | pulseAt ( acc );
-				}
+				play ( pulse ? levels[ ( acc ^ ( ~modulator.accumulator & ringMask ) ) >> 12 ] : lowLevel, 1u );
+				pulse = no_pulse | pulseAt ( acc );
 			}
 		}
 
@@ -1076,6 +1069,630 @@ public:
 			tri_saw_pipeline = triSaw;
 		}
 	}
+
+	// The block functions work in steps of that many cycles
+	static constexpr auto	stepCycles = 8u;
+
+	/**
+	* For how many cycles does the output have no effect on what comes next? Zero = clock () has to deal with it
+	*/
+	[[ nodiscard ]] sidinline unsigned regularCycles () const noexcept
+	{
+		// The cycle in which something fades doesn't count
+		auto	cycles = waveform || ! floating_output_ttl ? ~0u : floating_output_ttl - 1;
+
+		if ( isStopped () ) [[ unlikely ]]
+		{
+			if ( ! isHeld () )
+				return 0;
+
+			if ( test && shift_register_reset )
+				cycles = std::min ( cycles, shift_register_reset - 1 );
+		}
+		else if ( waveform > 8 && ! isNoiseDead () ) [[ unlikely ]]
+		{
+			return 0;
+		}
+
+		return cycles;
+	}
+
+	/**
+	* Clock a block of regular cycles.
+	*
+	* @param steps how many times stepCycles, at least one
+	* @param ring the oscillator that ring modulates this one, as it was before
+	* @param isAudible false = nobody needs the levels, only the state
+	* @param sums gets the sum of the levels in each step
+	*/
+	void clockSteps ( const unsigned steps, const Phase ring, const bool isAudible, int* const sums ) noexcept
+	{
+		const auto	cycles = steps * stepCycles;
+
+		if ( isStopped () ) [[ unlikely ]]
+		{
+			std::fill_n ( sums, steps, tables->oscDac[ waveform_output ] * int ( stepCycles ) );
+
+			if ( ! waveform && floating_output_ttl )
+				floating_output_ttl -= cycles;
+
+			if ( test && shift_register_reset )
+				shift_register_reset -= cycles;
+			return;
+		}
+
+		const auto	start = accumulator;
+		const auto	previous = ( start + freq * ( cycles - 1 ) ) & 0xffffff;
+
+		if ( waveform < 8 ) [[ likely ]]
+			countShifts ( cycles );
+		else if ( waveform == 8 )
+			playNoise ( cycles, sums );
+		else
+			clockNoise ( cycles, [] ( unsigned ) {} );
+
+		if ( waveform > 8 ) [[ unlikely ]]
+		{
+			skipDeadNoise ( cycles );
+			std::fill_n ( sums, steps, tables->oscDac[ 0 ] * int ( stepCycles ) );
+			return;
+		}
+
+		if ( isPullingDown () )
+		{
+			playPullingDown ( steps, sums );
+			return;
+		}
+
+		accumulator = ( previous + freq ) & 0xffffff;
+		msb_rising = ~previous & accumulator & 0x800000;
+
+		const auto	firstPulse = no_pulse | pulse_output;
+		const auto	lastPulse = no_pulse | pulseAt ( previous );
+		pulse_output = pulseAt ( accumulator );
+
+		switch ( waveform )
+		{
+			case 0:
+				std::fill_n ( sums, steps, tables->oscDac[ waveform_output ] * int ( stepCycles ) );
+
+				if ( floating_output_ttl )
+					floating_output_ttl -= cycles;
+				return;
+
+			case 4:
+				if ( isAudible )
+					playPulse ( start, firstPulse, steps, sums );
+
+				waveform_output = osc3 = lastPulse;
+				return;
+
+			case 8:
+				waveform_output = osc3 = noise_output;
+				return;
+
+			default:
+				break;
+		}
+
+		if ( isAudible )
+		{
+			if ( ring_msb_mask )
+				playRingModulated ( start, ring, firstPulse, steps, sums );
+			else if ( no_pulse )
+				playWave ( start, steps, sums );
+			else
+				playWaveAndPulse ( start, firstPulse, steps, sums );
+		}
+
+		// What the last cycle leaves behind
+		auto waveAt = [ this, &ring ] ( const unsigned int acc, const unsigned int cycle )
+		{
+			return (unsigned int)wave[ ( acc ^ ( ~( ring.accumulator + ring.step * cycle ) & ring_msb_mask ) ) >> 12 ];
+		};
+
+		auto pulled = [ this ] ( const unsigned int value )	{	return pulldown ? (unsigned int)pulldown[ value ] : value;	};
+
+		const auto	triSaw = waveAt ( accumulator, cycles );
+		waveform_output = pulled ( triSaw & lastPulse );
+
+		if constexpr ( is6581 )
+		{
+			osc3 = waveform_output;
+		}
+		else
+		{
+			osc3 = pulled ( waveAt ( previous, cycles - 1 ) & lastPulse );
+			tri_saw_pipeline = triSaw;
+		}
+	}
+
+private:
+	/**
+	* The test bit stops the oscillator, and so does a frequency of zero. That's a special case
+	* only for the noise that writes back into its register
+	*/
+	[[ nodiscard ]] sidinline bool isStopped () const noexcept	{	return test || ( waveform > 8 && ! freq );	}
+
+	/**
+	* Would another cycle leave everything as it is? Takes a cycle or two after the oscillator stopped
+	*/
+	[[ nodiscard ]] bool isHeld () const noexcept
+	{
+		// What's still on its way, with the pulse being the one for the first cycle after the test bit
+		if ( ( test ? ! test_or_reset : shift_pipeline || msb_rising ) || pulse_output != pulseAt ( accumulator ) || isRingModulated () )
+			return false;
+
+		if ( ! waveform )
+			return true;
+
+		const auto	triSaw = (unsigned int)wave[ accumulator >> 12 ];
+		const auto	digital = triSaw & ( test ? 0xfff : no_pulse | pulse_output ) & no_noise_or_noise_output;
+		const auto	output = pulldown ? (unsigned int)pulldown[ digital ] : digital;
+
+		if ( waveform_output != output || osc3 != output || ( ! is6581 && ( waveform & 3 ) && tri_saw_pipeline != triSaw ) || ( msb_pulldown && ( accumulator & 0x800000 ) ) )
+			return false;
+
+		// Nothing left for the output to pull out of the noise register
+		return waveform <= 8 || ( test ? noise_output == output : ! ( noise_output & ~output ) && ! ( shift_register & ~( shift_mask | get_noise_writeback ( output ) ) ) );
+	}
+
+	/**
+	* The other waveforms pull all bits out of the noise register sooner or later. The output is zero from
+	* then on, and with it everything that goes back into the register
+	*/
+	[[ nodiscard ]] bool isNoiseDead () const noexcept
+	{
+		return	! isRingModulated () && ! shift_register && ! shift_latch && ! noise_output && ! waveform_output && ! osc3 && ! ( pulldown && pulldown[ 0 ] )
+			&&	! ( is6581 && msb_pulldown && ( accumulator & 0x800000 ) );
+	}
+
+	void skipDeadNoise ( const unsigned cycles ) noexcept
+	{
+		const auto	previous = accumulator + freq * ( cycles - 1 );
+
+		// A zero pulls the top bit of the oscillator down in every cycle
+		const auto	mask = is6581 && msb_pulldown ? 0x7fffffu : 0xffffffu;
+
+		accumulator = ( previous + freq ) & mask;
+		msb_rising = ~previous & accumulator & 0x800000;
+		pulse_output = pulseAt ( accumulator );
+
+		if constexpr ( ! is6581 )
+			if ( waveform & 3 )
+				tri_saw_pipeline = wave[ accumulator >> 12 ];
+	}
+
+	/*
+	* In the play functions the 24 bits of an oscillator sit at the top of 32, so it wraps by itself
+	*/
+	static constexpr auto	wrapShift = 8;
+	static constexpr auto	indexShift = 12 + wrapShift;
+
+	void playWave ( const unsigned int start, const unsigned steps, int* const sums ) const noexcept
+	{
+		const auto	levels = waveLevels;
+		const auto	step = uint32_t ( freq ) << wrapShift;
+
+		auto	acc = uint32_t ( start ) << wrapShift;
+
+		for ( auto s = 0u; s < steps; ++s )
+		{
+			// Independent of each other, so the CPU can do them side by side
+			auto levelAfter = [ = ] ( const uint32_t cycles ) sidinline_lambda	{	return levels[ ( acc + step * cycles ) >> indexShift ];	};
+
+			sums[ s ] = ( ( levelAfter ( 1 ) + levelAfter ( 2 ) ) + ( levelAfter ( 3 ) + levelAfter ( 4 ) ) )
+					  + ( ( levelAfter ( 5 ) + levelAfter ( 6 ) ) + ( levelAfter ( 7 ) + levelAfter ( 8 ) ) );
+
+			acc += step * stepCycles;
+		}
+	}
+
+	/**
+	* Adds up levels that last for a while
+	*/
+	class StepSums final
+	{
+	public:
+		explicit StepSums ( int* const _sums ) noexcept : sums ( _sums ) {}
+
+		sidinline void add ( const int level, unsigned cycles ) noexcept
+		{
+			if ( filled )
+			{
+				const auto	part = std::min ( cycles, stepCycles - filled );
+
+				sum += level * int ( part );
+				filled += part;
+				cycles -= part;
+
+				if ( filled < stepCycles )
+					return;
+
+				*sums++ = sum;
+			}
+
+			const auto	whole = cycles / stepCycles;
+			sums = std::fill_n ( sums, whole, level * int ( stepCycles ) );
+
+			filled = cycles % stepCycles;
+			sum = level * int ( filled );
+		}
+
+	private:
+		int*		sums;
+		int			sum = 0;
+		unsigned	filled = 0;		// cycles of the unfinished step
+	};
+
+	void playPulse ( const unsigned int start, const unsigned int firstPulse, const unsigned steps, int* const sums ) const noexcept
+	{
+		constexpr auto	wrap = 1u << 24;
+
+		const int	levels[ 2 ] = { tables->oscDac[ 0 ], tables->oscDac[ 0xfff ] };
+		const auto	edge = pw << 12;
+
+		StepSums	result ( sums );
+
+		// The first level was decided by the cycle before, maybe with a different pulse width
+		result.add ( levels[ firstPulse != 0 ], 1 );
+
+		auto	left = steps * stepCycles - 1;
+		auto	acc = ( start + freq ) & ( wrap - 1 );
+
+		while ( left )
+		{
+			const auto	isHigh = acc >= edge;
+			const auto	missing = ( isHigh ? wrap : edge ) - acc;
+
+			// Up to the next edge
+			const auto	run = freq * left <= missing ? left : ( missing + freq - 1 ) / freq;
+
+			result.add ( levels[ isHigh ], run );
+
+			acc = ( acc + freq * run ) & ( wrap - 1 );
+			left -= run;
+		}
+	}
+
+	void playWaveAndPulse ( const unsigned int start, const unsigned int firstPulse, const unsigned steps, int* const sums ) const noexcept
+	{
+		const auto	levels = waveLevels;
+		const auto	low = lowLevel;
+
+		const auto	step = uint32_t ( freq ) << wrapShift;
+		const auto	edge = uint32_t ( pw ) << indexShift;
+
+		auto	acc = uint32_t ( start ) << wrapShift;
+		auto	isHigh = firstPulse != 0;
+
+		for ( auto s = 0u; s < steps; ++s )
+		{
+			const auto	last = acc + step * ( stepCycles - 1 );
+			const auto	hasEdge = last < acc || ( last >= edge ) != isHigh || ( acc >= edge ) != isHigh;
+
+			auto	sum = 0;
+
+			if ( hasEdge ) [[ unlikely ]]
+			{
+				for ( auto i = 0u; i < stepCycles; ++i )
+				{
+					acc += step;
+					sum += isHigh ? levels[ acc >> indexShift ] : low;
+					isHigh = acc >= edge;
+				}
+			}
+			else
+			{
+				if ( isHigh )
+				{
+					for ( auto i = 0u; i < stepCycles; ++i )
+						sum += levels[ ( acc += step ) >> indexShift ];
+				}
+				else
+				{
+					sum = low * int ( stepCycles );
+					acc += step * stepCycles;
+				}
+
+				isHigh = acc >= edge;
+			}
+
+			sums[ s ] = sum;
+		}
+	}
+
+	/**
+	* The combined waveforms with a sawtooth on the 6581. A low top bit in the output clears the one of the oscillator, too
+	*/
+	void playPullingDown ( const unsigned steps, int* const sums ) noexcept
+	{
+		constexpr auto	topBit = 0x80000000u;
+
+		const auto	levels = waveLevels;
+		const auto	low = lowLevel;
+
+		const auto	step = uint32_t ( freq ) << wrapShift;
+		const auto	edge = no_pulse ? 0u : uint32_t ( pw ) << indexShift;
+
+		auto output = [ this ] ( const bool isHigh, const uint32_t acc ) sidinline_lambda	{	return (unsigned int)pulldown[ isHigh ? wave[ acc >> indexShift ] : 0 ];	};
+
+		auto	acc = uint32_t ( accumulator ) << wrapShift;
+		auto	isHigh = ( no_pulse | pulse_output ) != 0;
+
+		// The last cycle: the oscillator before it, and before the output changes it
+		auto	previous = acc;
+		auto	unpulled = acc;
+
+		for ( auto s = 0u; s < steps; ++s )
+		{
+			const auto	last = acc + step * ( stepCycles - 1 );
+			auto		sum = 0;
+
+			if ( last + step < topBit && acc < topBit && ( last >= edge ) == isHigh && ( acc >= edge ) == isHigh ) [[ likely ]]
+			{
+				// No top bit and no pulse edge
+				if ( isHigh )
+				{
+					for ( auto i = 0u; i < stepCycles; ++i )
+						sum += levels[ ( acc += step ) >> indexShift ];
+				}
+				else
+				{
+					sum = low * int ( stepCycles );
+					acc += step * stepCycles;
+				}
+
+				previous = last;
+				unpulled = acc;
+				isHigh = acc >= edge;
+			}
+			else
+			{
+				for ( auto i = 0u; i < stepCycles; ++i )
+				{
+					previous = acc;
+					unpulled = acc += step;
+
+					sum += isHigh ? levels[ acc >> indexShift ] : low;
+
+					if ( ! ( output ( isHigh, acc ) & 0x800 ) )
+						acc &= ~topBit;
+
+					isHigh = acc >= edge;
+				}
+			}
+
+			sums[ s ] = sum;
+		}
+
+		waveform_output = osc3 = output ( previous >= edge, unpulled );
+		msb_rising = acc & ~previous & topBit;
+		accumulator = acc >> wrapShift;
+		pulse_output = pulseAt ( accumulator );
+	}
+
+	void playRingModulated ( const unsigned int start, const Phase& ring, const unsigned int firstPulse, const unsigned steps, int* const sums ) const noexcept
+	{
+		const auto	levels = waveLevels;
+		const auto	low = lowLevel;
+
+		const auto	step = uint32_t ( freq ) << wrapShift;
+		const auto	ringStep = uint32_t ( ring.step ) << wrapShift;
+		const auto	edge = no_pulse ? 0u : uint32_t ( pw ) << indexShift;
+
+		auto	acc = uint32_t ( start ) << wrapShift;
+		auto	ringAcc = uint32_t ( ring.accumulator ) << wrapShift;
+		auto	isHigh = firstPulse != 0;
+
+		for ( auto s = 0u; s < steps; ++s )
+		{
+			auto	sum = 0;
+
+			for ( auto i = 0u; i < stepCycles; ++i )
+			{
+				acc += step;
+				ringAcc += ringStep;
+
+				sum += isHigh ? levels[ ( acc ^ ( ~ringAcc & 0x80000000u ) ) >> indexShift ] : low;
+				isHigh = acc >= edge;
+			}
+
+			sums[ s ] = sum;
+		}
+	}
+
+	void playNoise ( const unsigned cycles, int* const sums ) noexcept
+	{
+		StepSums	result ( sums );
+
+		auto	position = 0u;
+		auto	level = tables->oscDac[ noise_output ];
+
+		clockNoise ( cycles, [ & ] ( const unsigned cycle )
+		{
+			result.add ( level, cycle - 1 - position );
+			position = cycle - 1;
+
+			set_noise_output ();
+			level = tables->oscDac[ noise_output ];
+		} );
+
+		result.add ( level, cycles - position );
+	}
+
+	/**
+	* The same for a waveform without noise: only count what happens
+	*/
+	sidinline void countShifts ( const unsigned cycles ) noexcept
+	{
+		// From the trigger to the shift
+		constexpr auto	delay = 2u;
+
+		if ( shift_pipeline )
+		{
+			++pendingShifts;
+			shift_pipeline = 0;
+			test_or_reset = false;
+		}
+
+		const auto	start = accumulator + noisePeriod / 2;
+
+		auto triggersUpTo = [ this, start ] ( const unsigned cycle ) sidinline_lambda	{	return ( start + freq * cycle ) / noisePeriod - start / noisePeriod;	};
+
+		const auto	triggers = triggersUpTo ( cycles );
+
+		if ( ! triggers )
+			return;
+
+		const auto	shifts = triggersUpTo ( cycles - delay );
+
+		test_or_reset = false;
+		pendingShifts += shifts;
+
+		// They are too far apart for a second one
+		if ( shifts != triggers )
+		{
+			shift_pipeline = triggersUpTo ( cycles - 1 ) != shifts ? 1 : 2;
+
+			if ( shift_pipeline == 1 )
+				shift_latch = shift_register;	// catchUp () does it again if there's more to come
+		}
+	}
+
+	sidinline void catchUp () noexcept
+	{
+		if ( pendingShifts )
+			doPendingShifts ();
+	}
+
+	[[ nodiscard ]] static constexpr unsigned int shifted ( const unsigned int value ) noexcept	{	return ( value >> 1 ) | ( ( ( value << 22 ) ^ ( value << 17 ) ) & ( 1u << 22 ) );	}
+
+	sidnoinline void doPendingShifts () noexcept
+	{
+		constexpr auto	registerBits = 23;
+
+		// What 1, 2, 4, 8... shifts make out of each single bit. All bits together are those XORed
+		using Jump = std::array<uint32_t, registerBits>;
+
+		static constexpr auto	jumps = []
+		{
+			std::array<Jump, 32>	result {};
+
+			for ( auto bit = 0; bit < registerBits; ++bit )
+				result[ 0 ][ bit ] = shifted ( 1u << bit );
+
+			for ( auto i = 1u; i < result.size (); ++i )
+				for ( auto bit = 0; bit < registerBits; ++bit )
+					for ( auto b = 0; b < registerBits; ++b )
+						if ( result[ i - 1 ][ bit ] >> b & 1 )
+							result[ i ][ bit ] ^= result[ i - 1 ][ b ];
+
+			return result;
+		} ();
+
+		for ( ; pendingShifts & 15; --pendingShifts )
+			shift_register = shifted ( shift_register );
+
+		for ( auto i = 4u; pendingShifts >> i; ++i )
+		{
+			if ( ! ( pendingShifts >> i & 1 ) )
+				continue;
+
+			auto	result = 0u;
+			for ( auto bit = 0; bit < registerBits; ++bit )
+				result ^= jumps[ i ][ bit ] & ( 0u - ( shift_register >> bit & 1 ) );
+
+			shift_register = result;
+		}
+
+		pendingShifts = 0;
+
+		if ( shift_pipeline == 1 )
+			shift_latch = shift_register;
+
+		set_noise_output ();
+	}
+
+	/**
+	* Clock the noise for a block of regular cycles
+	*
+	* @param onShift gets the cycle after each shift, the first one is 1
+	*/
+	template <typename Fn>
+	sidinline void clockNoise ( const unsigned cycles, Fn&& onShift ) noexcept
+	{
+		// From the trigger to the shift
+		constexpr auto	delay = 2u;
+
+		auto	hasShifted = false;
+
+		auto shift = [ & ] ( const unsigned cycle ) sidinline_lambda
+		{
+			shift_register = shifted ( shift_latch );
+			hasShifted = true;
+			onShift ( cycle );
+		};
+
+		if ( const auto pipeline = unsigned ( shift_pipeline ) )
+		{
+			if ( pipeline == delay )
+				shift_latch = shift_register;
+
+			test_or_reset = false;
+			shift_pipeline = 0;
+			shift ( pipeline );
+		}
+
+		if ( freq )
+		{
+			const auto	missing = noisePeriod - ( accumulator + noisePeriod / 2 ) % noisePeriod;
+
+			// The first trigger, and how far the oscillator goes past it in that cycle
+			auto	trigger = ( missing + freq - 1 ) / freq;
+
+			if ( trigger <= cycles )
+			{
+				auto	excess = int ( trigger * freq - missing );
+
+				const auto	periodCycles = noisePeriod / freq;
+				const auto	periodRest = int ( noisePeriod % freq );
+
+				test_or_reset = false;
+
+				while ( trigger + delay <= cycles )
+				{
+					shift_latch = shift_register;
+					shift ( trigger + delay );
+
+					trigger += periodCycles;
+					excess -= periodRest;
+					if ( excess < 0 )
+					{
+						excess += int ( freq );
+						++trigger;
+					}
+				}
+
+				if ( trigger <= cycles )
+				{
+					shift_pipeline = int ( trigger + delay - cycles );
+
+					if ( shift_pipeline == 1 )
+						shift_latch = shift_register;
+				}
+			}
+		}
+
+		if ( hasShifted )
+			set_noise_output ();
+	}
+
+public:
+	/**
+	* No waveform, no fading, and the oscillator stands still
+	*/
+	[[ nodiscard ]] bool isResting () const noexcept	{	return ! waveform && ! waveform_output && ! floating_output_ttl && ! freq && ! test && ! shift_pipeline;	}
 
 	/**
 	* Read OSC3 value.

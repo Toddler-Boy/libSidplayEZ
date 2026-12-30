@@ -21,7 +21,10 @@
 
 #include "WaveformCalculator.h"
 
+#include "TableCache.h"
+
 #include <cmath>
+#include <tuple>
 
 namespace reSIDfp
 {
@@ -165,7 +168,7 @@ const CombinedWaveformConfig config[ 3 ][ 2 ][ 5 ] =
 };
 //-----------------------------------------------------------------------------
 
-std::vector<int16_t> WaveformCalculator::buildWaveTable () noexcept
+static std::vector<int16_t> buildWaveTable ()
 {
 	std::vector<int16_t>	waveTable ( 4 * 4096 );
 
@@ -245,9 +248,17 @@ static int16_t calculatePulldown ( float distancetable[], float topbit, float pu
 }
 //-----------------------------------------------------------------------------
 
-void WaveformCalculator::buildPulldownTable ( std::vector<int16_t>& pulldownTable, const bool is6581, const int combinedWaveformStrength, const float threshold ) noexcept
+const std::vector<int16_t>& WaveformCalculator::getWaveTable ()
 {
-	pulldownTable.resize ( 5 * 4096 );
+	static const auto	table = buildWaveTable ();
+	return table;
+}
+//-----------------------------------------------------------------------------
+
+static std::shared_ptr<const std::vector<int16_t>> buildPulldownTable ( const bool is6581, const int combinedWaveformStrength, const float threshold )
+{
+	auto	result = std::make_shared<std::vector<int16_t>> ( 5 * 4096 );
+	auto&	pulldownTable = *result;
 
 	const auto	modelIdx = is6581 ? 0 : 1;
 
@@ -266,6 +277,16 @@ void WaveformCalculator::buildPulldownTable ( std::vector<int16_t>& pulldownTabl
 		for ( auto idx = 0u; idx < 4096; idx++ )
 			pulldownTable[ wav * 4096 + idx ] = calculatePulldown ( distancetable, cfg.topbit, cfg.pulsestrength, cfg.threshold * threshold, idx );
 	}
+
+	return result;
+}
+//-----------------------------------------------------------------------------
+
+std::shared_ptr<const std::vector<int16_t>> WaveformCalculator::getPulldownTable ( const bool is6581, const int combinedWaveformStrength, const float threshold )
+{
+	static TableCache<std::tuple<bool, int, float>, std::vector<int16_t>>	cache;
+
+	return cache.get ( { is6581, combinedWaveformStrength, threshold }, [ & ] { return buildPulldownTable ( is6581, combinedWaveformStrength, threshold ); } );
 }
 //-----------------------------------------------------------------------------
 

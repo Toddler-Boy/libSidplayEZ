@@ -22,6 +22,7 @@
 */
 
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "sidplayfp/SidConfig.h"
@@ -188,6 +189,8 @@ public:
 		sidemu::reset ( volume );
 
 		m_sid.reset ();
+		m_busValue = 0;
+		m_busValueEnd = 0;
 		m_sid.write ( 0x18, volume );
 	}
 
@@ -198,14 +201,55 @@ public:
 		m_sid.setSamplingParameters ( systemfreq, outputfreq );
 	}
 
+	/**
+	* Read registers
+	*
+	* Reading a write only register returns the last value written to any SID register.
+	* The individual bits in this value start to fade down towards zero after a few cycles.
+	* It has been claimed that this fading happens in an orderly fashion,
+	* however sampling of write only registers reveals that this is not the case.
+	* NOTE: This is not correctly modeled.
+	* The actual use of write only registers has largely been made
+	* in the belief that all SID registers are readable.
+	* With this in mind we return the last value for some time without modeling the bit fading.
+	*/
 	[[ nodiscard ]] sidinline uint8_t read ( uint8_t addr ) noexcept override
 	{
-		clock ( passedCycles () );
-		return m_sid.read ( addr );
+		switch ( addr )
+		{
+			case 0x19: // X value of paddle
+			case 0x1a: // Y value of paddle
+				setBusValue ( 0xff );
+				break;
+
+			case 0x1b: // Voice #3 waveform output
+				clock ( passedCycles () );
+				setBusValue ( m_sid.readOSC3 () );
+				break;
+
+			case 0x1c: // Voice #3 ADSR output
+				clock ( passedCycles () );
+				setBusValue ( m_sid.readENV3 () );
+				break;
+
+			default:
+				// Reading from a write-only or non-existing register makes the bus discharge faster.
+				// Emulate this by halving the residual time. No need for the chip to catch up: every
+				// indexed store reads first
+				if ( const auto left = m_busValueEnd - now (); left <= 0 )
+					m_busValue = 0;
+				else if ( m_busValueEnd != never )
+					m_busValueEnd = left > 1 ? now () + left / 2 : never;	// kept alive by constant reads, Bluesbox counts on it
+				break;
+		}
+
+		return m_busValue;
 	}
 
 	sidinline void write ( uint8_t addr, uint8_t data ) noexcept override
 	{
+		setBusValue ( data );
+
 		clock ( passedCycles () );
 		m_sid.write ( addr, data );
 	}
@@ -244,15 +288,35 @@ public:
 	[[ nodiscard ]] float getInternalEnvValue ( int voiceNo ) const noexcept override	{	return m_sid.getEnvLevel ( voiceNo );	}
 
 private:
-	[[ nodiscard ]] sidinline unsigned passedCycles () const noexcept	{	return unsigned ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - m_accessClk );	}
+	[[ nodiscard ]] sidinline event_clock_t now () const noexcept		{	return eventScheduler.getTime ( EVENT_CLOCK_PHI1 );	}
+	[[ nodiscard ]] sidinline unsigned passedCycles () const noexcept	{	return unsigned ( now () - m_accessClk );	}
+
+	sidinline void setBusValue ( const uint8_t value ) noexcept
+	{
+		m_busValue = value;
+		m_busValueEnd = now () + m_sid.busValueTtl;
+	}
 
 	sidinline void clock ( const unsigned cycles ) noexcept
 	{
+		// Playback never waits that long, only the start-up does and it has no use for the samples
+		constexpr auto	maxPlayedCycles = 4000u;
+
 		m_accessClk += cycles;
-		m_bufferpos += m_sid.clock ( cycles, m_buffer + m_bufferpos, m_bufferDigi + m_bufferpos );
+
+		if ( cycles > maxPlayedCycles ) [[ unlikely ]]
+			m_sid.clockUnheard ( cycles, m_buffer, m_bufferDigi );
+		else
+			m_bufferpos += m_sid.clock ( cycles, m_buffer + m_bufferpos, m_bufferDigi + m_bufferpos );
 	}
 
 	reSIDfp::SID<FLT>		m_sid;
+
+	// The last value on the data bus, and the time it's gone
+	static constexpr auto	never = std::numeric_limits<event_clock_t>::max ();
+
+	uint8_t			m_busValue = 0;
+	event_clock_t	m_busValueEnd = 0;
 };
 //-----------------------------------------------------------------------------
 

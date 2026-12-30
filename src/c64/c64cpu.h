@@ -37,6 +37,9 @@ public:
 	sidinline uint8_t cpuRead ( uint16_t addr ) noexcept				{	return m_mmu.cpuRead ( addr );	}
 	sidinline void cpuWrite ( uint16_t addr, uint8_t data ) noexcept	{	m_mmu.cpuWrite ( addr, data );	}
 
+	[[ nodiscard ]] sidinline const uint8_t* const* getReadMap () const noexcept	{	return m_mmu.getReadMap ();	}
+	[[ nodiscard ]] sidinline uint8_t* const* getWriteMap () const noexcept			{	return m_mmu.getWriteMap ();	}
+
 private:
 	MMU&	m_mmu;
 };

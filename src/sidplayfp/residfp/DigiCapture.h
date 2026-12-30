@@ -52,7 +52,7 @@ public:
 	*/
 	void setScanMode ( DigiMode newMode ) noexcept;
 
-	void setSmoothing ( const bool enable ) noexcept	{	smooth = enable;	}
+	void setSmoothing ( const bool enable ) noexcept	{	smooth = enable;	restingVolume = notResting;	}
 
 	void setSamplingRate ( double samplingFrequency ) noexcept;
 
@@ -60,7 +60,21 @@ public:
 	* One signed display-ready sample; mixedSample feeds the output mode
 	*/
 	template <bool is6581>
-	[[ nodiscard ]] int8_t capture ( const uint8_t* lastpoke, const Voice<is6581>* voice, int mixedSample ) noexcept;
+	[[ nodiscard ]] sidinline int8_t capture ( const uint8_t* lastpoke, const Voice<is6581>* voice, const int mixedSample ) noexcept
+	{
+		if ( lastpoke[ 0x18 ] == restingVolume ) [[ likely ]]
+			return restingSample;
+
+		return captureLevel ( lastpoke, voice, mixedSample );
+	}
+
+	/**
+	* Does the mode look at the voices? They have to be at the time of the sample then
+	*/
+	[[ nodiscard ]] bool needsVoices () const noexcept
+	{
+		return mode == DigiMode::pwLo1 || mode == DigiMode::voice1Pwm || mode == DigiMode::voice3Out || mode == DigiMode::carmina || mode == DigiMode::escos;
+	}
 
 	/**
 	* The smoothing and centering every mode ends with, for a level from outside
@@ -91,7 +105,18 @@ public:
 	[[ nodiscard ]] const WriteRates& getWriteRates () const noexcept	{	return rates;	}
 
 private:
+	template <bool is6581>
+	[[ nodiscard ]] int8_t captureLevel ( const uint8_t* lastpoke, const Voice<is6581>* voice, int mixedSample ) noexcept;
+
 	DigiMode	mode {};	// Zero value = nibble
+
+	// nibble only: the volume register as long as it stays the same and the smoothing has settled,
+	// which is most of the time without a digi
+	static constexpr int	notResting = -1;
+
+	int		restingVolume = notResting;
+	int8_t	restingSample = 0;
+
 	bool		smooth = true;
 
 	// The tuned corner frequencies as per-sample alphas at the active rate;

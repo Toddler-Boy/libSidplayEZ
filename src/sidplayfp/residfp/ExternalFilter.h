@@ -177,6 +177,23 @@ public:
 	{
 		Vlp = Vhp = input << 11;
 	}
+
+	/**
+	* Clock a number of steps with the same input
+	*/
+	void hold ( const int input, const unsigned steps, const unsigned cycles ) noexcept
+	{
+		for ( auto i = 0u; i < steps; ++i )
+		{
+			const auto	oldVlp = Vlp;
+			const auto	oldVhp = Vhp;
+
+			(void)clock ( input, cycles );
+
+			if ( Vlp == oldVlp && Vhp == oldVhp )
+				return;
+		}
+	}
 };
 
 } // namespace reSIDfp

@@ -36,7 +36,7 @@ protected:
 
 	uint16_t**	mixer = nullptr;
 	uint16_t**	summer = nullptr;
-	uint16_t*	resonance = nullptr;
+	const uint16_t*	resonance = nullptr;
 	uint16_t*	volume = nullptr;
 
 	// Current volume amplifier setting.
@@ -49,7 +49,7 @@ protected:
 	uint16_t*	currentSummer = nullptr;
 
 	// Filter resonance value.
-	uint16_t*	currentResonance = nullptr;
+	const uint16_t*	currentResonance = nullptr;
 
 	// Filter states (LP, BP, HP)
 	int	Vlp = 0;
@@ -65,9 +65,13 @@ protected:
 	int		voice3LeakIdx = 0;			// 1 = muted and not filtered (transistor leak only)
 
 	bool	settled = false;			// Nothing goes into the filter and nothing moves in there anymore
+	bool	isSlow = false;				// The cutoff is low enough for steps twice as long
 
 	uint8_t	filterModeRouting = 0;		// bits = mute vce3, hp, bp, lp, fltE, flt3, flt2, flt1
 	uint8_t	sumFltResults[ 256 ];		// Precalculate all possible summers and filter mixers
+
+	// Two whole steps
+	static constexpr auto	slowStepCycles = 16;
 
 	/**
 	* Set filter cutoff frequency.
@@ -115,13 +119,13 @@ public:
 
 			sumFltResults[ i ] = uint8_t ( Nsum | Nmix );
 		}
-
-		mixer = fmc.getMixer ();
-		summer = fmc.getSummer ();
-		volume = fmc.getVolume ();
-		resonance = fmc.getResonance ();
 	}
 	virtual ~Filter () = default;
+
+	/**
+	* Without input, and nothing moves in here anymore
+	*/
+	[[ nodiscard ]] bool isResting () const noexcept	{	return ! useFilter || settled;	}
 
 	/**
 	* SID reset.

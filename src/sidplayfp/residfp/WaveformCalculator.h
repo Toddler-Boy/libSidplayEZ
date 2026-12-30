@@ -21,6 +21,7 @@
 */
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace reSIDfp
@@ -81,19 +82,24 @@ namespace reSIDfp
 namespace WaveformCalculator
 {
 	/**
-	* Get the waveform table for use by WaveformGenerator
-	*
-	* @return Waveform table
+	* The waveform table for use by WaveformGenerator, the same for all chips
 	*/
-	std::vector<int16_t> buildWaveTable () noexcept;
+	[[ nodiscard ]] const std::vector<int16_t>& getWaveTable ();
 
 	/**
-	* Build pulldown table for use by WaveformGenerator
-	*
-	* @param model Chip model to use
-	* @return Pulldown table
+	* The pulldown table for use by WaveformGenerator, chips with the same settings share it
 	*/
-	void buildPulldownTable ( std::vector<int16_t>& pulldownTable, const bool is6581, const int combinedWaveformStrength, const float threshold ) noexcept;
+	[[ nodiscard ]] std::shared_ptr<const std::vector<int16_t>> getPulldownTable ( bool is6581, int combinedWaveformStrength, float threshold );
+
+	/**
+	* Which part of that table a waveform needs, -1 = none. We assume the combinations
+	* including noise behave the same as without
+	*/
+	[[ nodiscard ]] constexpr int getPulldownIndex ( const unsigned waveform ) noexcept
+	{
+		constexpr int	indices[ 16 ] = { -1, -1, -1, 0, -1, 1, 2, 3, -1, -1, -1, 0, 4, 1, 2, 3 };
+		return indices[ waveform ];
+	}
 }
 
 } // namespace reSIDfp

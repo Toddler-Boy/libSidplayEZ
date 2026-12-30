@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <functional>
 #include <utility>
 
 namespace libsidplayfp
@@ -78,6 +79,8 @@ static constexpr std::array<uint8_t, 4>		levelScaleShifts = { 8, 1, 2, 0 };
 // The decoder ignores some address bits, so the first channels answer more than once
 static constexpr std::array<int8_t, 16>		latchMap = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, -1, 0, 1 };
 
+static constexpr auto	tremoloLength = 210;
+
 static constexpr uint8_t	keyChannel = 1 << 0;
 static constexpr uint8_t	keyRhythm = 1 << 1;
 
@@ -95,12 +98,31 @@ static constexpr int modulatorOf ( const int channelNo )		{	return channelNo / 3
 static constexpr bool isCarrier ( const int operatorNo )		{	return operatorNo % 6 >= 3;					}
 //-----------------------------------------------------------------------------
 
-// All four waves with 1024 steps each: the attenuation, and the sign in the top bit
+// From this attenuation on nothing is left but the sign. Both the wave and what gets added to it stop here
+static constexpr auto	silent = 12 << 8;
+
+// The outputs for all attenuations, first the positive ones and then the negative ones
+static constexpr auto	numLevels = 2 * silent + 1;
+
+static constexpr auto	outputs = []
+{
+	std::array<int16_t, 2 * numLevels>	table = {};
+
+	for ( auto level = 0; level < numLevels; ++level )
+	{
+		const auto	size = ( expRom[ size_t ( level & 0xFF ) ] << 1 ) >> ( level >> 8 );
+
+		table[ size_t ( level ) ] = int16_t ( size );
+		table[ size_t ( level + numLevels ) ] = int16_t ( ~size );
+	}
+
+	return table;
+} ();
+//-----------------------------------------------------------------------------
+
+// All four waves with 1024 steps each, as positions in the table above
 static constexpr auto	waves = []
 {
-	constexpr uint16_t	silence = 0x1000;
-	constexpr uint16_t	negative = 0x8000;
-
 	std::array<std::array<uint16_t, 1024>, 4>	table = {};
 
 	for ( auto phase = size_t ( 0 ); phase < 1024; ++phase )
@@ -109,42 +131,61 @@ static constexpr auto	waves = []
 		const auto	isFalling = ( phase & 0x100 ) != 0;
 		const auto	quarter = logSinRom[ ( isFalling ? ~phase : phase ) & 0xFF ];
 
-		table[ 0 ][ phase ] = uint16_t ( quarter | ( isSecondHalf ? negative : 0 ) );
-		table[ 1 ][ phase ] = isSecondHalf ? silence : quarter;
+		table[ 0 ][ phase ] = uint16_t ( quarter + ( isSecondHalf ? numLevels : 0 ) );
+		table[ 1 ][ phase ] = isSecondHalf ? silent : quarter;
 		table[ 2 ][ phase ] = quarter;
-		table[ 3 ][ phase ] = isFalling ? silence : quarter;
+		table[ 3 ][ phase ] = isFalling ? silent : quarter;
 	}
 
 	return table;
 } ();
 //-----------------------------------------------------------------------------
 
-static sidinline int waveformOutput ( const int waveform, const int phase, const int attenuation ) noexcept
+/**
+* The outputs with this attenuation, in the envelope's steps
+*/
+static sidinline const int16_t* outputsAt ( const int attenuation ) noexcept
 {
-	const auto	step = int ( waves[ size_t ( waveform ) ][ size_t ( phase & 0x3FF ) ] );
-	const auto	level = std::min ( ( step & 0x7FFF ) + ( attenuation << 3 ), 0x1FFF );
-	const auto	size = ( expRom[ size_t ( level & 0xFF ) ] << 1 ) >> ( level >> 8 );
+	return outputs.data () + std::min ( attenuation << 3, silent );
+}
+//-----------------------------------------------------------------------------
 
-	return size ^ -( step >> 15 );
+static sidinline int waveformOutput ( const uint16_t* const wave, const int16_t* const levels, const uint32_t phase ) noexcept
+{
+	return levels[ wave[ phase & 0x3FF ] ];
 }
 //-----------------------------------------------------------------------------
 
 // The YM3014 takes a 10 bit mantissa and a 3 bit exponent
-static int16_t dacOutput ( const int mix )
+static sidinline int dacOutput ( const int mix ) noexcept
 {
 	const auto	sample = std::clamp<int> ( mix, INT16_MIN, INT16_MAX );
-	const auto	lostBits = std::bit_width ( uint32_t ( sample < 0 ? ~sample : sample ) >> 9 );
 
-	return int16_t ( sample >> lostBits << lostBits );
+	// All bits up to the highest one that doesn't fit
+	auto	lost = ( sample ^ sample >> 31 ) >> 9;
+	lost |= lost >> 1;
+	lost |= lost >> 2;
+	lost |= lost >> 4;
+
+	return sample & ~lost;
 }
 //-----------------------------------------------------------------------------
 
-bool YM3812::Timer::clock () noexcept
+bool YM3812::Timer::clock ( const uint32_t ticks ) noexcept
 {
-	if ( ! running || ++count != 0 )
+	constexpr auto	range = 0x100u;
+
+	if ( ! running )
 		return false;
 
-	count = preset;
+	const auto	total = count + ticks;
+	if ( total < range )
+	{
+		count = uint8_t ( total );
+		return false;
+	}
+
+	count = uint8_t ( preset + ( total - range ) % ( range - preset ) );
 	expired |= ! masked;
 
 	return true;
@@ -187,12 +228,10 @@ void YM3812::write ( const uint8_t reg, const uint8_t value ) noexcept
 		return;
 	}
 
-	wakeChannels ( allChannels, state.sampleCount );
-	state.steady = 0;
-
 	switch ( reg )
 	{
 		case 0x01:
+			wakeChannels ( allChannels, state.sampleCount );
 			state.phaseHeld = value & 0x04;
 			state.waveformSelect = value & 0x20;
 			return;
@@ -235,6 +274,8 @@ void YM3812::write ( const uint8_t reg, const uint8_t value ) noexcept
 		auto&		channel = state.channels[ size_t ( latchNo % numChannels ) ];
 		const auto	feedback = value >> 1 & 7;
 
+		wakeChannels ( 1u << latchNo % numChannels, state.sampleCount );
+
 		channel.feedbackShift = uint8_t ( feedback ? 9 - feedback : 0 );
 		channel.additive = value & 1;
 		updateMixGains ();
@@ -248,6 +289,8 @@ void YM3812::write ( const uint8_t reg, const uint8_t value ) noexcept
 
 	const auto	operatorNo = ( offset >> 3 ) * 6 + ( offset & 7 );
 	auto&		op = state.operators[ size_t ( operatorNo ) ];
+
+	wakeChannels ( 1u << channelOf ( operatorNo ), state.sampleCount );
 
 	switch ( reg & 0xE0 )
 	{
@@ -287,7 +330,8 @@ void YM3812::write ( const uint8_t reg, const uint8_t value ) noexcept
 			break;
 	}
 
-	updateOperator ( operatorNo );
+	updatePitch ( operatorNo );
+	updateRates ( operatorNo );
 }
 //-----------------------------------------------------------------------------
 
@@ -311,12 +355,15 @@ void YM3812::writeFrequency ( const uint8_t reg, const uint8_t value ) noexcept
 		latch.hasHigh = true;
 		latch.high = value;
 	}
-	state.hasLatched = true;
+	state.latched |= 1u << latchNo;
 }
 //-----------------------------------------------------------------------------
 
 void YM3812::writeRhythm ( const uint8_t value ) noexcept
 {
+	wakeChannels ( allChannels, state.sampleCount );
+	state.steady = 0;
+
 	state.deepTremolo = value & 0x80;
 	state.deepVibrato = value & 0x40;
 	state.rhythm = value & 0x20;
@@ -344,13 +391,23 @@ void YM3812::writeRhythm ( const uint8_t value ) noexcept
 
 void YM3812::updateFrequency ( const int channelNo ) noexcept
 {
-	auto&	channel = state.channels[ size_t ( channelNo ) ];
+	auto&		channel = state.channels[ size_t ( channelNo ) ];
+	const auto	modulator = modulatorOf ( channelNo );
 
-	channel.keyScale = uint8_t ( channel.block << 1 | ( channel.frequency >> ( state.noteSelect ? 8 : 9 ) & 1 ) );
 	channel.levelScale = uint8_t ( std::max ( 0, levelScales[ channel.frequency >> 6 ] * 4 - ( 8 - channel.block ) * 32 ) );
 
-	updateOperator ( modulatorOf ( channelNo ) );
-	updateOperator ( modulatorOf ( channelNo ) + 3 );
+	// Sample playback only changes the lower bits, those don't get this far
+	const auto	keyScale = uint8_t ( channel.block << 1 | ( channel.frequency >> ( state.noteSelect ? 8 : 9 ) & 1 ) );
+	const auto	hasNewRates = keyScale != channel.keyScale;
+	channel.keyScale = keyScale;
+
+	for ( const auto operatorNo : { modulator, modulator + 3 } )
+	{
+		updatePitch ( operatorNo );
+
+		if ( hasNewRates )
+			updateRates ( operatorNo );
+	}
 }
 //-----------------------------------------------------------------------------
 
@@ -380,8 +437,8 @@ void YM3812::updateVibratos () noexcept
 }
 //-----------------------------------------------------------------------------
 
-// Everything that only changes with a register, worked out once
-void YM3812::updateOperator ( const int operatorNo ) noexcept
+// What only changes with a register is worked out once: the phase step and the level
+void YM3812::updatePitch ( const int operatorNo ) noexcept
 {
 	auto&		op = state.operators[ size_t ( operatorNo ) ];
 	const auto&	channel = state.channels[ size_t ( channelOf ( operatorNo ) ) ];
@@ -389,6 +446,14 @@ void YM3812::updateOperator ( const int operatorNo ) noexcept
 	op.phaseStep = phaseStep ( channel.frequency, channel.block, op.multiplier );
 	updateVibrato ( op, channel );
 	op.level = uint16_t ( ( op.totalLevel << 2 ) + ( channel.levelScale >> levelScaleShifts[ op.keyScaleLevel ] ) );
+}
+//-----------------------------------------------------------------------------
+
+// The envelope's rates
+void YM3812::updateRates ( const int operatorNo ) noexcept
+{
+	auto&		op = state.operators[ size_t ( operatorNo ) ];
+	const auto&	channel = state.channels[ size_t ( channelOf ( operatorNo ) ) ];
 
 	auto scaled = [ &op, &channel ] ( const int rate ) -> uint8_t
 	{
@@ -404,6 +469,8 @@ void YM3812::updateOperator ( const int operatorNo ) noexcept
 	op.rates[ size_t ( Stage::decay ) ] = scaled ( op.decay );
 	op.rates[ size_t ( Stage::sustain ) ] = scaled ( op.sustained ? 0 : op.release );
 	op.rates[ size_t ( Stage::release ) ] = scaled ( op.release );
+
+	state.steady &= ~( 1u << operatorNo );
 }
 //-----------------------------------------------------------------------------
 
@@ -431,16 +498,12 @@ void YM3812::applyLatch ( const int latchNo ) noexcept
 	auto&	channel = state.channels[ size_t ( channelNo ) ];
 
 	if ( latch.hasLow )
-	{
 		channel.frequency = uint16_t ( ( channel.frequency & 0x300 ) | latch.low );
-		updateFrequency ( channelNo );
-	}
 
 	if ( latch.hasHigh )
 	{
 		channel.frequency = uint16_t ( ( channel.frequency & 0xFF ) | ( latch.high & 3 ) << 8 );
 		channel.block = latch.high >> 2 & 7;
-		updateFrequency ( channelNo );
 
 		const auto	modulator = modulatorOf ( channelNo );
 		for ( const auto operatorNo : { modulator, modulator + 3 } )
@@ -452,25 +515,29 @@ void YM3812::applyLatch ( const int latchNo ) noexcept
 			else
 				keys &= ~keyChannel;
 		}
+
+		state.steady &= ~( 0b1001u << modulator );
 	}
 
+	updateFrequency ( channelNo );
+
 	latch = {};
-	state.steady &= ~( 0b1001u << modulatorOf ( channelNo ) );
+	state.latched &= ~( 1u << latchNo );
 }
 //-----------------------------------------------------------------------------
 
 // How far the envelope moves, as a power of two, 0 = it stays
-int YM3812::envelopeStep ( const int rate ) const noexcept
+int YM3812::envelopeStep ( const int rate, const EnvelopeClock clock ) noexcept
 {
 	const auto	rateHigh = rate >> 2;
 	const auto	rateLow = rate & 3;
 
 	if ( rateHigh < 12 )
 	{
-		if ( ! state.envelopeTick || rate == 0 )
+		if ( ! clock.isTick || rate == 0 )
 			return 0;
 
-		switch ( rateHigh + state.envelopeShift )
+		switch ( rateHigh + clock.shift )
 		{
 			case 12:	return 1;
 			case 13:	return rateLow >> 1;
@@ -482,8 +549,8 @@ int YM3812::envelopeStep ( const int rate ) const noexcept
 	// Which of four steps get an extra push
 	constexpr std::array<uint8_t, 4>	extraSteps = { 0b0000, 0b0001, 0b0101, 0b0111 };
 
-	const auto	size = std::min ( ( rateHigh & 3 ) + ( extraSteps[ size_t ( rateLow ) ] >> state.envelopeStep & 1 ), 3 );
-	return size ? size : int ( state.envelopeTick );
+	const auto	size = std::min ( ( rateHigh & 3 ) + ( extraSteps[ size_t ( rateLow ) ] >> clock.step & 1 ), 3 );
+	return size ? size : int ( clock.isTick );
 }
 //-----------------------------------------------------------------------------
 
@@ -493,7 +560,7 @@ int YM3812::envelopeStep ( const int rate ) const noexcept
 *
 * @return true if a new note starts
 */
-sidinline bool YM3812::clockEnvelope ( Operator& op ) const noexcept
+sidinline bool YM3812::clockEnvelope ( Operator& op, const EnvelopeClock clock ) const noexcept
 {
 	const auto	envelope = int ( op.envelope );
 	const auto	stage = op.stage;
@@ -519,7 +586,7 @@ sidinline bool YM3812::clockEnvelope ( Operator& op ) const noexcept
 		if ( envelope == 0 )
 			nextStage = Stage::decay;
 		else if ( isKeyOn && rate < 60 )
-			if ( const auto size = envelopeStep ( rate ) )
+			if ( const auto size = envelopeStep ( rate, clock ) )
 				next += ~envelope >> ( 4 - size );
 	}
 	else if ( stage == Stage::decay && envelope >> 4 == op.sustainLevel )
@@ -528,21 +595,28 @@ sidinline bool YM3812::clockEnvelope ( Operator& op ) const noexcept
 	}
 	else if ( ! isSilent )
 	{
-		if ( const auto size = envelopeStep ( rate ) )
+		if ( const auto size = envelopeStep ( rate, clock ) )
 			next += 1 << ( size - 1 );
 	}
 
 	op.envelope = uint16_t ( next & 0x1FF );
 	op.stage = isKeyOn ? nextStage : Stage::release;
-	op.isSteady = ! isStarting && op.stage == stage && op.envelope == envelope;
-	op.envelopeRate = uint8_t ( rate >> 2 );
+
+	const auto	reachesEnd = ( stage == Stage::attack && op.envelope == 0 )
+							|| ( stage == Stage::decay && op.envelope >> 4 == op.sustainLevel )
+							|| ( stage != Stage::attack && ( op.envelope & 0x1F8 ) == 0x1F8 && ! op.isMuted );
+	op.isSteady = ! isStarting && op.stage == stage && ! reachesEnd;
+	op.envelopeRate = op.isMuted || rate == 0 ? noRate : uint8_t ( rate >> 2 );
 
 	return isStarting;
 }
 //-----------------------------------------------------------------------------
 
+/**
+* The hi-hat's and the cymbal's phases go into three of the four drums, the noise into two
+*/
 template <int operatorNo>
-int YM3812::rhythmPhase ( const int phase ) noexcept
+sidinline uint32_t YM3812::drumPhase ( const uint32_t phase ) noexcept
 {
 	auto bit = [ phase ] ( const int number ) { return ( phase >> number & 1 ) != 0; };
 
@@ -552,9 +626,6 @@ int YM3812::rhythmPhase ( const int phase ) noexcept
 		state.hihatBit3 = bit ( 3 );
 		state.hihatBit8 = bit ( 8 );
 	}
-
-	if ( ! state.rhythm )
-		return phase;
 
 	if constexpr ( operatorNo == cymbal )
 	{
@@ -587,38 +658,36 @@ sidinline int YM3812::feedbackOffset ( const Operator& modulator, const Channel&
 // All that's left of an idle operator is the sign of its wave
 sidinline int16_t YM3812::idleOutput ( const Operator& op, const int phaseOffset ) noexcept
 {
-	constexpr auto	silent = 0x1FF;
-
-	return int16_t ( waveformOutput ( op.waveform, int ( op.phase >> 9 & 0xFFFF ) + phaseOffset, silent ) );
+	return int16_t ( waveformOutput ( waves[ op.waveform ].data (), outputsAt ( 0x1FF ), ( op.phase >> 9 ) + uint32_t ( phaseOffset ) ) );
 }
 //-----------------------------------------------------------------------------
 
 // Of two idle operators nothing can be heard, only their phases go on
-sidinline void YM3812::sleepIfIdle ( const int channelNo ) noexcept
+bool YM3812::sleepIfIdle ( const int channelNo ) noexcept
 {
-	// The rhythm section reads the phases of the last two channels
-	if ( state.hasLatched || state.compositeSpeechKey || ( state.rhythm && channelNo >= 7 ) )
-		return;
+	if ( state.compositeSpeechKey )
+		return false;
 
 	const auto&	modulator = state.operators[ size_t ( modulatorOf ( channelNo ) ) ];
 	const auto&	carrier = state.operators[ size_t ( modulatorOf ( channelNo ) + 3 ) ];
 
 	if ( ! modulator.isIdle () || ! carrier.isIdle () )
-		return;
+		return false;
 
-	// With a held phase the output depends on all the ones before, until it repeats itself
+	// With a held phase the feedback depends on all the outputs before, until it repeats itself
 	if ( state.phaseHeld )
 	{
-		const auto&	channel = state.channels[ size_t ( channelNo ) ];
-		const auto	hasSettled = modulator.previousOut == modulator.out
-								&& idleOutput ( modulator, feedbackOffset ( modulator, channel ) ) == modulator.out
-								&& idleOutput ( carrier, channel.additive ? 0 : modulator.out ) == carrier.out;
+		const auto	hasSettled = modulator.phase == modulator.vibratoStep && carrier.phase == carrier.vibratoStep
+								&& modulator.previousOut == modulator.out
+								&& idleOutput ( modulator, feedbackOffset ( modulator, state.channels[ size_t ( channelNo ) ] ) ) == modulator.out;
 		if ( ! hasSettled )
-			return;
+			return false;
 	}
 
 	state.asleep |= 1u << channelNo;
-	state.asleepSince[ size_t ( channelNo ) ] = state.sampleCount + 1;
+	state.asleepSince[ size_t ( channelNo ) ] = state.sampleCount;
+
+	return true;
 }
 //-----------------------------------------------------------------------------
 
@@ -636,103 +705,270 @@ void YM3812::wakeChannels ( const uint32_t channels, const uint32_t nextSample )
 //-----------------------------------------------------------------------------
 
 /**
-* Bring an idle channel to where it would be by now. Its operators only put out the sign
+* Bring an idle channel to where it would be by now. Its modulator only puts out the sign
 * of the wave, and that depends on nothing older than the last few samples
 */
 void YM3812::catchUp ( const int channelNo, const uint32_t samples ) noexcept
 {
+	// Held, they stay at the first step
+	if ( state.phaseHeld )
+		return;
+
 	constexpr auto	replayed = 8u;
 
 	const auto&	channel = state.channels[ size_t ( channelNo ) ];
 	auto&		modulator = state.operators[ size_t ( modulatorOf ( channelNo ) ) ];
 	auto&		carrier = state.operators[ size_t ( modulatorOf ( channelNo ) + 3 ) ];
 
-	// Held, it stays at the first step
-	const auto	stepMask = state.phaseHeld ? 0u : ~0u;
-
-	auto clockIdle = [ stepMask ] ( Operator& op, const int phaseOffset )
-	{
-		op.previousOut = op.out;
-		op.out = idleOutput ( op, phaseOffset );
-		op.phase += op.vibratoStep & stepMask;
-	};
-
 	const auto	skipped = samples - std::min ( samples, replayed );
-	modulator.phase += skipped * ( modulator.vibratoStep & stepMask );
-	carrier.phase += skipped * ( carrier.vibratoStep & stepMask );
+
+	modulator.phase += skipped * modulator.vibratoStep;
+	carrier.phase += samples * carrier.vibratoStep;
 
 	for ( auto i = skipped; i < samples; ++i )
 	{
-		clockIdle ( modulator, feedbackOffset ( modulator, channel ) );
-		clockIdle ( carrier, channel.additive ? 0 : modulator.out );
+		const auto	out = idleOutput ( modulator, feedbackOffset ( modulator, channel ) );
+
+		modulator.previousOut = modulator.out;
+		modulator.out = out;
+		modulator.phase += modulator.vibratoStep;
+	}
+}
+//-----------------------------------------------------------------------------
+
+// One sample of one operator, with everything that can happen
+template <typename Fn>
+sidinline void YM3812::clockOperator ( const Block& block, const int i, const int operatorNo, const int phaseOffset, Fn&& changePhase ) noexcept
+{
+	auto&	op = state.operators[ size_t ( operatorNo ) ];
+
+	const auto	envelope = int ( op.envelope );
+	auto		isStarting = false;
+
+	if ( ! ( state.steady >> operatorNo & 1 ) || ( block.moves[ op.envelopeRate ] >> i & 1 ) )
+	{
+		isStarting = clockEnvelope ( op, block.clocks[ size_t ( i ) ] );
+		state.steady = ( state.steady & ~( 1u << operatorNo ) ) | uint32_t ( op.isSteady ) << operatorNo;
+	}
+
+	const auto	phase = changePhase ( op.phase >> 9 );
+	op.phase = ( isStarting || state.phaseHeld ? 0 : op.phase ) + op.vibratoStep;
+
+	op.previousOut = op.out;
+	op.out = int16_t ( waveformOutput ( waves[ op.waveform ].data (), outputsAt ( envelope + op.level + ( state.tremolo & op.tremolo ) ), phase + uint32_t ( phaseOffset ) ) );
+}
+//-----------------------------------------------------------------------------
+
+sidinline void YM3812::clockModulator ( const Block& block, const int i, const int channelNo ) noexcept
+{
+	const auto	operatorNo = modulatorOf ( channelNo );
+
+	clockOperator ( block, i, operatorNo, feedbackOffset ( state.operators[ size_t ( operatorNo ) ], state.channels[ size_t ( channelNo ) ] ), std::identity () );
+}
+//-----------------------------------------------------------------------------
+
+sidinline void YM3812::clockCarrier ( const Block& block, const int i, const int channelNo ) noexcept
+{
+	const auto	operatorNo = modulatorOf ( channelNo );
+	const auto	phaseOffset = state.channels[ size_t ( channelNo ) ].additive ? 0 : state.operators[ size_t ( operatorNo ) ].out;
+
+	clockOperator ( block, i, operatorNo + 3, phaseOffset, std::identity () );
+}
+//-----------------------------------------------------------------------------
+
+sidinline void YM3812::addToMix ( Block& block, const int i, const int operatorNo ) const noexcept
+{
+	const auto	isLate = operatorNo >= numOperators - numLateOperators;
+
+	block.mix[ size_t ( i + isLate ) ] += state.operators[ size_t ( operatorNo ) ].audibleOut () * state.mixGains[ size_t ( operatorNo ) ];
+}
+//-----------------------------------------------------------------------------
+
+// How many samples from here on the envelope stands still
+sidinline int YM3812::steadySamples ( const Block& block, const int i, const int operatorNo ) const noexcept
+{
+	const auto&	op = state.operators[ size_t ( operatorNo ) ];
+
+	// A held phase gets to its first step in one sample, from there on it stands still, too
+	if ( ! ( state.steady >> operatorNo & 1 ) || ( state.phaseHeld && op.phase != op.vibratoStep ) )
+		return 0;
+
+	const auto	moves = block.moves[ op.envelopeRate ] >> i;
+	return moves ? std::countr_zero ( moves ) : maxBlock;
+}
+//-----------------------------------------------------------------------------
+
+/**
+* Samples in which no envelope moves. Several channels take turns: while one waits for its own
+* feedback, the CPU works on the next
+*/
+template <bool hasFeedback, bool isAdditive, size_t count>
+sidinline void YM3812::playSteady ( Block& block, const int* const channelNos, const int start, const int end ) noexcept
+{
+	struct Voice
+	{
+		uint32_t		modulatorPhase, carrierPhase;
+		int				out, previousOut, carrierOut;
+
+		// These stay the same
+		uint32_t		modulatorStep, carrierStep;
+		const uint16_t*	modulatorWave;
+		const uint16_t*	carrierWave;
+		const int16_t*	modulatorLevels;
+		const int16_t*	carrierLevels;
+		int				modulatorGain, carrierGain;
+		int				feedbackShift;
+		int*			carrierMix;
+	};
+
+	auto levels = [ this ] ( const Operator& op ) { return outputsAt ( op.envelope + op.level + ( state.tremolo & op.tremolo ) ); };
+	auto step = [ this ] ( const Operator& op ) { return state.phaseHeld ? 0 : op.vibratoStep; };
+
+	std::array<Voice, count>	voices;
+
+	for ( auto k = size_t ( 0 ); k < count; ++k )
+	{
+		const auto	modulatorNo = size_t ( modulatorOf ( channelNos[ k ] ) );
+		const auto&	modulator = state.operators[ modulatorNo ];
+		const auto&	carrier = state.operators[ modulatorNo + 3 ];
+		const auto	isLate = modulatorNo + 3 >= numOperators - numLateOperators;
+
+		voices[ k ] = {
+			.modulatorPhase = modulator.phase,
+			.carrierPhase = carrier.phase,
+			.out = modulator.out,
+			.previousOut = modulator.previousOut,
+			.carrierOut = carrier.out,
+			.modulatorStep = step ( modulator ),
+			.carrierStep = step ( carrier ),
+			.modulatorWave = waves[ modulator.waveform ].data (),
+			.carrierWave = waves[ carrier.waveform ].data (),
+			.modulatorLevels = levels ( modulator ),
+			.carrierLevels = levels ( carrier ),
+			.modulatorGain = modulator.isMuted ? 0 : state.mixGains[ modulatorNo ],
+			.carrierGain = carrier.isMuted ? 0 : state.mixGains[ modulatorNo + 3 ],
+			.feedbackShift = state.channels[ size_t ( channelNos[ k ] ) ].feedbackShift,
+			.carrierMix = block.mix.data () + isLate
+		};
+	}
+
+	auto playSample = [ & ] ( Voice& voice, const int i ) sidinline_lambda
+	{
+		auto	phase = voice.modulatorPhase >> 9;
+		if constexpr ( hasFeedback )
+			phase += uint32_t ( ( voice.previousOut + voice.out ) >> voice.feedbackShift );
+
+		voice.previousOut = voice.out;
+		voice.out = waveformOutput ( voice.modulatorWave, voice.modulatorLevels, phase );
+		voice.modulatorPhase += voice.modulatorStep;
+
+		auto	carrierPhase = voice.carrierPhase >> 9;
+		if constexpr ( isAdditive )
+			block.mix[ size_t ( i ) ] += voice.out * voice.modulatorGain;
+		else
+			carrierPhase += uint32_t ( voice.out );
+
+		voice.carrierOut = waveformOutput ( voice.carrierWave, voice.carrierLevels, carrierPhase );
+		voice.carrierPhase += voice.carrierStep;
+		voice.carrierMix[ i ] += voice.carrierOut * voice.carrierGain;
+	};
+
+	for ( auto i = start; i < end; ++i )
+		[ & ]<size_t... k> ( std::index_sequence<k...> ) sidinline_lambda
+		{
+			( playSample ( voices[ k ], i ), ... );
+		} ( std::make_index_sequence<count> () );
+
+	for ( auto k = size_t ( 0 ); k < count; ++k )
+	{
+		const auto	modulatorNo = size_t ( modulatorOf ( channelNos[ k ] ) );
+		auto&		modulator = state.operators[ modulatorNo ];
+		auto&		carrier = state.operators[ modulatorNo + 3 ];
+
+		modulator.phase = voices[ k ].modulatorPhase;
+		modulator.out = int16_t ( voices[ k ].out );
+		modulator.previousOut = int16_t ( voices[ k ].previousOut );
+
+		carrier.phase = voices[ k ].carrierPhase;
+		carrier.out = int16_t ( voices[ k ].carrierOut );
+	}
+}
+//-----------------------------------------------------------------------------
+
+template <bool hasFeedback, bool isAdditive, size_t count>
+void YM3812::playGroup ( Block& block, const int* const channelNos, int i ) noexcept
+{
+	while ( i < block.length )
+	{
+		auto	steady = block.length - i;
+		for ( auto k = size_t ( 0 ); k < count; ++k )
+			for ( const auto operatorNo : { modulatorOf ( channelNos[ k ] ), modulatorOf ( channelNos[ k ] ) + 3 } )
+				steady = std::min ( steady, steadySamples ( block, i, operatorNo ) );
+
+		if ( steady )
+		{
+			playSteady<hasFeedback, isAdditive, count> ( block, channelNos, i, i + steady );
+			i += steady;
+			continue;
+		}
+
+		for ( auto k = size_t ( 0 ); k < count; ++k )
+		{
+			const auto	channelNo = channelNos[ k ];
+
+			clockModulator ( block, i, channelNo );
+			clockCarrier ( block, i, channelNo );
+			addToMix ( block, i, modulatorOf ( channelNo ) );
+			addToMix ( block, i, modulatorOf ( channelNo ) + 3 );
+		}
+		++i;
 	}
 }
 //-----------------------------------------------------------------------------
 
 /**
-* @return what the operator adds to the mix, before its gain
+* @param start the first sample
 */
-template <int operatorNo>
-sidinline int YM3812::clockOperator () noexcept
+void YM3812::playChannels ( Block& block, const ChannelList& list, const int start ) noexcept
 {
-	if ( state.asleep >> channelOf ( operatorNo ) & 1 )
-		return 0;
-
-	auto&		op = state.operators[ size_t ( operatorNo ) ];
-	const auto&	channel = state.channels[ size_t ( channelOf ( operatorNo ) ) ];
-
-	// The rhythm section's last two channels are four separate operators
-	auto	phaseOffset = 0;
-	if ( channelOf ( operatorNo ) < 7 || ! state.rhythm )
+	auto play = [ & ]<bool hasFeedback, bool isAdditive> ()
 	{
-		if constexpr ( isCarrier ( operatorNo ) )
-			phaseOffset = channel.additive ? 0 : state.operators[ size_t ( operatorNo - 3 ) ].out;
-		else
-			phaseOffset = feedbackOffset ( op, channel );
-	}
-	op.previousOut = op.out;
+		auto	i = size_t ( 0 );
 
-	const auto	envelope = int ( op.envelope );
-	auto		isStarting = false;
+		if constexpr ( hasFeedback )
+			for ( ; i + 2 <= list.count; i += 2 )
+				playGroup<hasFeedback, isAdditive, 2> ( block, &list.channelNos[ i ], start );
 
-	if ( ! ( state.steady >> operatorNo & 1 ) || ( state.movingRates >> op.envelopeRate & 1 ) )
-	{
-		isStarting = clockEnvelope ( op );
-		state.steady = ( state.steady & ~( 1u << operatorNo ) ) | uint32_t ( op.isSteady ) << operatorNo;
-	}
+		for ( ; i < list.count; ++i )
+			playGroup<hasFeedback, isAdditive, 1> ( block, &list.channelNos[ i ], start );
+	};
 
-	//
-	// Phase
-	//
-	auto	phase = int ( op.phase >> 9 & 0xFFFF );
-	op.phase = ( isStarting || state.phaseHeld ? 0 : op.phase ) + op.vibratoStep;
+	if ( list.count == 0 )
+		return;
 
-	if constexpr ( operatorNo >= hihat )
-		phase = rhythmPhase<operatorNo> ( phase );
+	const auto&	channel = state.channels[ size_t ( list.channelNos[ 0 ] ) ];
 
-	const auto	attenuation = envelope + op.level + ( state.tremolo & op.tremolo );
-	const auto	out = int16_t ( waveformOutput ( op.waveform, phase + phaseOffset, attenuation ) );
-
-	op.out = out;
-
-	if constexpr ( isCarrier ( operatorNo ) )
-		if ( op.isIdle () )
-			sleepIfIdle ( channelOf ( operatorNo ) );
-
-	return op.isMuted ? 0 : out;
+	if ( channel.feedbackShift )
+		channel.additive ? play.template operator()<true, true> () : play.template operator()<true, false> ();
+	else
+		channel.additive ? play.template operator()<false, true> () : play.template operator()<false, false> ();
 }
 //-----------------------------------------------------------------------------
 
-template <int operatorNo>
-sidinline int YM3812::clockAndMix () noexcept
+// The last two channels of the rhythm section are four separate operators
+void YM3812::playDrums ( Block& block ) noexcept
 {
-	const auto	level = clockOperator<operatorNo> ();
+	catchUpNoise ();
 
-	if constexpr ( operatorNo < numLatches )
-		if ( state.hasLatched ) [[ unlikely ]]
-			applyLatch ( operatorNo );
+	for ( auto i = 0; i < block.length; ++i )
+	{
+		[ & ]<int... operatorNo> ( std::integer_sequence<int, operatorNo...> ) sidinline_lambda
+		{
+			( ( clockOperator ( block, i, operatorNo, 0, [ this ] ( const uint32_t phase ) sidinline_lambda { return drumPhase<operatorNo> ( phase ); } ), addToMix ( block, i, operatorNo ) ), ... );
+		} ( std::integer_sequence<int, hihat, tom, snareDrum, cymbal> () );
 
-	return level * state.mixGains[ size_t ( operatorNo ) ];
+		clockNoise ();
+	}
 }
 //-----------------------------------------------------------------------------
 
@@ -763,101 +999,227 @@ FmVoices YM3812::getVoices () const noexcept
 //-----------------------------------------------------------------------------
 
 // A 23 bit shift register that moves on by one per operator, here nine at a time
-void YM3812::clockNoise () noexcept
+sidinline void YM3812::clockNoise () noexcept
 {
 	for ( auto i = 0; i < numOperators / 9; ++i )
 		state.noise = state.noise >> 9 | ( ( state.noise >> 14 ^ state.noise ) & 0x1FF ) << 14;
 }
 //-----------------------------------------------------------------------------
 
+// Only the drums use it, without them it stands still
+void YM3812::catchUpNoise () noexcept
+{
+	// After as many samples it's back at the same bits
+	constexpr auto	period = ( 1u << 23 ) - 1;
+
+	for ( auto i = state.missedNoise % period; i > 0; --i )
+		clockNoise ();
+
+	state.missedNoise = 0;
+}
+//-----------------------------------------------------------------------------
+
+uint8_t YM3812::getTremolo () const noexcept
+{
+	const auto	triangle = std::min<int> ( state.tremoloPos, tremoloLength - state.tremoloPos );
+
+	return uint8_t ( triangle >> ( state.deepTremolo ? 2 : 4 ) );
+}
+//-----------------------------------------------------------------------------
+
+// At the end of a block
 void YM3812::clockLfos () noexcept
 {
-	constexpr auto	tremoloLength = 210;
-
-	if ( ( state.sampleCount & 0x3F ) == 0x3F )
+	if ( ( state.sampleCount & 0x3F ) == 0 )
 		state.tremoloPos = uint8_t ( ( state.tremoloPos + 1 ) % tremoloLength );
 
-	const auto	triangle = std::min<int> ( state.tremoloPos, tremoloLength - state.tremoloPos );
-	state.tremolo = uint8_t ( triangle >> ( state.deepTremolo ? 2 : 4 ) );
+	state.tremolo = getTremolo ();
 
-	if ( ( state.sampleCount & 0x3FF ) == 0x3FF )
+	if ( ( state.sampleCount & 0x3FF ) == 0 )
 	{
-		wakeChannels ( allChannels, state.sampleCount + 1 );
+		wakeChannels ( allChannels, state.sampleCount );
 		state.vibratoPos = ( state.vibratoPos + 1 ) & 7;
 		updateVibratos ();
 	}
 }
 //-----------------------------------------------------------------------------
 
-void YM3812::clockEnvelopeCounter () noexcept
+/**
+* The envelopes' common counter for a whole block, and when the envelopes with each rate can move
+*/
+void YM3812::clockEnvelopeCounter ( Block& block ) noexcept
 {
-	if ( state.envelopeTick )
+	auto&	clock = state.envelopeClock;
+
+	// The samples with a tick, one bit each, by the clock's shift
+	std::array<uint64_t, 16>	ticks = {};
+
+	auto	i = 0;
+	if ( ! clock.isTick )
+		block.clocks[ size_t ( i++ ) ] = clock;
+
+	for ( ; i < block.length; i += 2 )
 	{
+		block.clocks[ size_t ( i ) ] = { true, clock.shift, clock.step };
+		ticks[ clock.shift ] |= uint64_t ( 1 ) << i;
+
 		const auto	zeros = std::countr_zero ( state.envelopeCount );
 
-		state.envelopeShift = uint8_t ( zeros > 12 ? 0 : zeros + 1 );
-		state.envelopeStep = state.envelopeCount & 3;
+		clock.shift = uint8_t ( zeros > 12 ? 0 : zeros + 1 );
+		clock.step = state.envelopeCount & 3;
 
 		// An 18 bit counter that feeds its carry back in one tick later
 		state.envelopeCount += 1 + state.envelopeCarry;
 		state.envelopeCarry = state.envelopeCount == 0x40000;
 		state.envelopeCount &= 0x3FFFF;
+
+		block.clocks[ size_t ( i + 1 ) ] = { false, clock.shift, clock.step };
 	}
 
-	state.envelopeTick = ! state.envelopeTick;
+	clock.isTick = i == block.length;
 
-	// The slow rates only move in the samples where envelopeStep () finds them
-	constexpr auto	fastRates = 0xF000u;
-	state.movingRates = fastRates | ( state.envelopeTick ? ( 0x7000u >> state.envelopeShift ) & 0x0FFF : 0 );
+	// Where envelopeStep () lets the slow rates move, the fast ones can always do
+	ticks[ 0 ] = 0;
+
+	for ( auto rate = size_t ( 0 ); rate < 12; ++rate )
+		block.moves[ rate ] = ticks[ 12 - rate ] | ticks[ 13 - rate ] | ticks[ 14 - rate ];
+
+	std::fill_n ( block.moves.begin () + 12, 4, ~uint64_t ( 0 ) );
+	block.moves[ noRate ] = 0;
 }
 //-----------------------------------------------------------------------------
 
-int16_t YM3812::clock () noexcept
+/**
+* Samples until something changes that all operators share
+*/
+int YM3812::blockLength () const noexcept
 {
-	const auto	sample = dacOutput ( state.mix );
+	// The timer presses all keys for a single sample, and a new tremolo depth counts one sample late
+	if ( state.compositeSpeech || state.compositeSpeechKey || state.tremolo != getTremolo () )
+		return 1;
+
+	return maxBlock - int ( state.sampleCount & ( maxBlock - 1 ) );
+}
+//-----------------------------------------------------------------------------
+
+void YM3812::clock ( int* out, int count ) noexcept
+{
+	while ( count > 0 )
+	{
+		const auto	length = std::min ( count, blockLength () );
+
+		playBlock ( out, length );
+		out += length;
+		count -= length;
+	}
+}
+//-----------------------------------------------------------------------------
+
+void YM3812::playBlock ( int* const out, const int length ) noexcept
+{
+	Block	block;
+	block.length = length;
+
+	std::fill_n ( block.mix.begin (), length + 1, 0 );
+
+	clockEnvelopeCounter ( block );
 
 	// The chip sums up its output before it gets to the last three operators, so those count in the next sample
 	constexpr auto	operatorsBeforeMix = numOperators - numLateOperators;
 
-	auto	mix = 0;
 	for ( auto i = size_t ( 0 ); i < numLateOperators; ++i )
-		mix += state.lateLevels[ i ] * state.mixGains[ operatorsBeforeMix + i ];
+		block.mix[ 0 ] += state.lateLevels[ i ] * state.mixGains[ operatorsBeforeMix + i ];
 
-	// Unrolled, each operator compiles into code of its own without any checks for its position
-	[ & ]<int... operatorNo> ( std::integer_sequence<int, operatorNo...> ) sidinline_lambda
+	playAwake ( block );
+
+	for ( auto i = size_t ( 0 ); i < size_t ( length ); ++i )
 	{
-		( ( mix += clockAndMix<operatorNo> () ), ... );
-	} ( std::make_integer_sequence<int, operatorsBeforeMix> () );
+		out[ i ] = dacOutput ( state.mix );
+		state.mix = block.mix[ i ];
+	}
 
-	state.mix = mix;
-	state.lateLevels = { clockOperator<operatorsBeforeMix> (), clockOperator<operatorsBeforeMix + 1> (), clockOperator<operatorsBeforeMix + 2> () };
-	state.hasLatched = false;
-	clockNoise ();
+	for ( auto i = 0; i < numLateOperators; ++i )
+	{
+		const auto	operatorNo = operatorsBeforeMix + i;
 
-	// The timers count in steps of 80 and 320 us
+		state.lateLevels[ size_t ( i ) ] = state.asleep >> channelOf ( operatorNo ) & 1 ? 0 : state.operators[ size_t ( operatorNo ) ].audibleOut ();
+	}
+
+	const auto	start = state.sampleCount;
+	state.sampleCount += uint32_t ( length );
+
+	// Everything from here on counts for the next block
 	if ( state.compositeSpeechKey ) [[ unlikely ]]
 	{
 		state.compositeSpeechKey = false;
 		state.steady = 0;
 	}
 
-	if ( ( state.sampleCount & 0x03 ) == 0x03 && state.timers[ 0 ].clock () )
-		state.compositeSpeechKey = state.compositeSpeech;
-
-	if ( state.compositeSpeechKey ) [[ unlikely ]]
+	// The timers count in steps of 80 and 320 us
+	if ( state.timers[ 0 ].clock ( ( state.sampleCount >> 2 ) - ( start >> 2 ) ) && state.compositeSpeech ) [[ unlikely ]]
 	{
-		wakeChannels ( allChannels, state.sampleCount + 1 );
+		state.compositeSpeechKey = true;
+		wakeChannels ( allChannels, state.sampleCount );
 		state.steady = 0;
 	}
 
-	if ( ( state.sampleCount & 0x0F ) == 0x0F )
-		[[ maybe_unused ]] const auto	hasExpired = state.timers[ 1 ].clock ();
+	state.timers[ 1 ].clock ( ( state.sampleCount >> 4 ) - ( start >> 4 ) );
 
 	clockLfos ();
-	++state.sampleCount;
-	clockEnvelopeCounter ();
+}
+//-----------------------------------------------------------------------------
 
-	return sample;
+void YM3812::playAwake ( Block& block ) noexcept
+{
+	const auto	hasDrums = state.rhythm;
+	const auto	end = hasDrums ? numChannels - 2 : numChannels;
+
+	// By feedback and connection
+	std::array<ChannelList, 4>	lists;
+
+	// The chip gets to the first three channels before their new frequencies, to the others after them
+	constexpr auto	numEarlyChannels = 3;
+
+	for ( auto latchNo = numEarlyChannels; latchNo < numChannels; ++latchNo )
+		if ( state.latched >> latchNo & 1 )
+			applyLatch ( latchNo );
+
+	for ( auto channelNo = 0; channelNo < end; ++channelNo )
+	{
+		if ( state.asleep >> channelNo & 1 )
+			continue;
+
+		if ( const auto latches = ( 1u << channelNo | 1u << ( channelNo + numChannels ) ) & state.latched )
+		{
+			clockModulator ( block, 0, channelNo );
+			if ( latches >> channelNo & 1 )
+				applyLatch ( channelNo );
+
+			clockCarrier ( block, 0, channelNo );
+			if ( latches >> channelNo >> numChannels )
+				applyLatch ( channelNo + numChannels );
+
+			addToMix ( block, 0, modulatorOf ( channelNo ) );
+			addToMix ( block, 0, modulatorOf ( channelNo ) + 3 );
+
+			playChannels ( block, { { channelNo }, 1 }, 1 );
+		}
+		else if ( ! sleepIfIdle ( channelNo ) )
+		{
+			const auto&	channel = state.channels[ size_t ( channelNo ) ];
+			auto&		list = lists[ size_t ( ( channel.feedbackShift ? 2 : 0 ) + channel.additive ) ];
+
+			list.channelNos[ list.count++ ] = channelNo;
+		}
+	}
+
+	for ( const auto& list : lists )
+		playChannels ( block, list, 0 );
+
+	if ( hasDrums )
+		playDrums ( block );
+	else
+		state.missedNoise += uint32_t ( block.length );
 }
 //-----------------------------------------------------------------------------
 

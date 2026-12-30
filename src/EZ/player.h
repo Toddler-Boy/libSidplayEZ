@@ -6,6 +6,7 @@
 
 #include "shared-config.h"
 #include "SidTuneInfoEZ.h"
+#include "tune-resolver.h"
 
 namespace libsidplayEZ
 {
@@ -17,12 +18,13 @@ class Player final
 public:
 	// All parsed configuration comes from one shared, immutable object: parse it
 	// once via SharedPlayerConfig::load, then hand the same pointer to every Player
-	void setSharedConfig ( std::shared_ptr<const SharedPlayerConfig> config ) { sharedConfig = std::move ( config ); }
+	void setSharedConfig ( std::shared_ptr<const SharedPlayerConfig> config ) { resolver.setSharedConfig ( std::move ( config ) ); }
 
 	const OverrideSelector::overrideMap& getAllTuneOverrides () const
 	{
 		static const OverrideSelector::overrideMap	empty;
-		return sharedConfig != nullptr ? sharedConfig->overrideSelector.getAllOverrides () : empty;
+		const auto	config = resolver.getSharedConfig ();
+		return config != nullptr ? config->overrideSelector.getAllOverrides () : empty;
 	}
 
 	void setRoms ( const void* kernal, const void* basic, const void* character );
@@ -53,7 +55,7 @@ public:
 	[[ nodiscard ]] bool isJammed () const { return engine.isJammed (); }
 
 	[[ nodiscard ]] const SidTuneInfoEZ& getFileInfo () const	{	return stiEZ;	}
-	[[ nodiscard ]] const SidTune& getSidTune () const { return tune; }
+	[[ nodiscard ]] const SidTune& getSidTune () const { return resolver.getTune (); }
 
 	void setDacLeakage ( const double leakage )		{ engine.setDacLeakage ( leakage ); }
 	void setExternalFilterResistance ( const double ohms )	{ engine.setExternalFilterResistance ( ohms ); }
@@ -79,18 +81,14 @@ public:
 	[[ nodiscard ]] unsigned int getEmulatedTimeMs () const { return engine.timeMs (); }
 
 private:
-	// Everything after the tune bytes are in, shared by both loadSidFile flavours
-	bool finishLoad ();
+	void applyChipSettings ( const ChipProfileSelector::settings& settings );
 
 	bool	readyToPlay = false;
 
-	std::shared_ptr<const SharedPlayerConfig>	sharedConfig;
+	TuneResolver	resolver;
 
 	libsidplayfp::Player	engine;
 
-	OverrideSelector::overrides	tuneOverride;
-
-	SidTune		tune;
 	SidConfig	config;
 
 	SidTuneInfoEZ	stiEZ;

@@ -31,23 +31,25 @@
 
 #include "mos656x.h"
 
+#include <bit>
 #include <cstdint>
 
 namespace libsidplayfp
 {
 
-/// Cycle # at which the VIC takes the bus in a bad line (BA goes low).
-const unsigned int VICII_FETCH_CYCLE = 11;
-
 const unsigned int VICII_SCREEN_TEXTCOLS = 40;
+
+// The cycles the clock functions stop at without sprites
+constexpr auto	idlePAL = 0b11'1100'0000'0000'0000'0000'0000'0000'0000'0000'0000'1100'1000'0000'0011ull;
+constexpr auto	idleNTSC = idlePAL | 1ull << 58;
 
 const MOS656X::model_data_t MOS656X::modelData[] =
 {
-	{262, 64, &MOS656X::clockOldNTSC},  // Old NTSC (MOS6567R56A)
-	{263, 65, &MOS656X::clockNTSC},     // NTSC-M   (MOS6567R8)
-	{312, 63, &MOS656X::clockPAL},      // PAL-B    (MOS6569R1, MOS6569R3)
-	{312, 65, &MOS656X::clockNTSC},     // PAL-N    (MOS6572)
-	{263, 65, &MOS656X::clockNTSC},     // PAL-M    (MOS6573)
+	{262, 64, &MOS656X::clockOldNTSC, idlePAL},	// Old NTSC (MOS6567R56A)
+	{263, 65, &MOS656X::clockNTSC, idleNTSC},	// NTSC-M   (MOS6567R8)
+	{312, 63, &MOS656X::clockPAL, idlePAL},		// PAL-B    (MOS6569R1, MOS6569R3)
+	{312, 65, &MOS656X::clockNTSC, idleNTSC},	// PAL-N    (MOS6572)
+	{263, 65, &MOS656X::clockNTSC, idleNTSC},	// PAL-M    (MOS6573)
 };
 
 const char* MOS656X::credits ()
@@ -82,10 +84,12 @@ void MOS656X::reset () noexcept
 	lineCycle = 0;
 	areBadLinesEnabled = false;
 	isBadLine = false;
+	isForcedBadLine = false;
 	rasterYIRQCondition = false;
 	rasterClk = 0;
 	vblanking = false;
 	lpAsserted = false;
+	isAsleep = false;
 
 	std::fill ( std::begin ( regs ), std::end ( regs ), 0 );
 
@@ -104,6 +108,8 @@ void MOS656X::chip ( model_t model ) noexcept
 	maxRasters = modelData[ model_idx ].rasterLines;
 	cyclesPerLine = modelData[ model_idx ].cyclesPerLine;
 	clock = modelData[ model_idx ].clock;
+	idleCycles = modelData[ model_idx ].idleCycles;
+	lastIdleCycle = unsigned ( std::bit_width ( idleCycles ) ) - 1;
 
 	lp.setScreenSize ( maxRasters, cyclesPerLine );
 
@@ -155,7 +161,7 @@ void MOS656X::write ( uint8_t addr, uint8_t data ) noexcept
 
 	// What this cycle did before the write still goes by the old values
 	if ( isAsleep )
-		sync ();
+		wakeUp ( now () );
 
 	regs[ addr ] = data;
 
@@ -192,7 +198,7 @@ void MOS656X::write ( uint8_t addr, uint8_t data ) noexcept
 
 					if ( wasBadLine )
 					{
-						if ( lineCycle < VICII_FETCH_CYCLE )
+						if ( lineCycle < FETCH_CYCLE )
 						{
 							isBadLine = false;
 						}
@@ -200,12 +206,13 @@ void MOS656X::write ( uint8_t addr, uint8_t data ) noexcept
 					else
 					{
 						// Bad line may be generated during fetch interval
-						//   (VICII_FETCH_CYCLE <= lineCycle < VICII_FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 3)
+						//   (FETCH_CYCLE <= lineCycle < FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 3)
 						// or outside the fetch interval but before raster ycounter is incremented
-						//   (lineCycle <= VICII_FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 6)
-						if ( lineCycle <= VICII_FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 6 )
+						//   (lineCycle <= FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 6)
+						if ( lineCycle <= FETCH_CYCLE + VICII_SCREEN_TEXTCOLS + 6 )
 						{
 							isBadLine = true;
+							isForcedBadLine = true;
 						}
 					}
 
@@ -264,31 +271,64 @@ void MOS656X::handleIrqState () noexcept
 
 void MOS656X::event () noexcept
 {
-	const event_clock_t cycles = eventScheduler.getTime ( eventScheduler.phase () ) - rasterClk;
+	// This event has yet to do its own part
+	if ( isAsleep )
+		wakeUp ( now () - 1 );
 
-	event_clock_t delay;
+	auto	delay = step ();
 
+	if ( const auto quiet = quietCycles (); quiet > delay && eventScheduler.canSkip ( quiet ) )
+	{
+		delay = quiet;
+		isAsleep = true;
+	}
+
+	scheduleNext ( delay );
+}
+//-----------------------------------------------------------------------------
+
+unsigned int MOS656X::step () noexcept
+{
+	const auto	cycles = now () - rasterClk;
+
+	if ( ! cycles )
+		return 1;
+
+	// Update x raster
+	rasterClk += cycles;
+	lineCycle += (unsigned int)cycles;
+	lineCycle %= cyclesPerLine;
+
+	return (unsigned int)( this->*clock )( );
+}
+//-----------------------------------------------------------------------------
+
+void MOS656X::wakeUp ( const event_clock_t time ) noexcept
+{
 	isAsleep = false;
 
-	if ( cycles )
-	{
-		// Update x raster
-		rasterClk += cycles;
-		lineCycle += cycles;
-		lineCycle %= cyclesPerLine;
+	auto idleUpTo = [ this ] ( const unsigned int cycle )	{	return idleCycles & ( ~0ull >> ( 63u - std::min ( cycle, 63u ) ) );	};
 
-		delay = ( this->*clock )( );
+	const auto	cycle = lineCycle + (unsigned int)( time - rasterClk );
+	const auto	lines = cycle / cyclesPerLine;
+	const auto	passed = idleUpTo ( cycle % cyclesPerLine );
 
-		if ( isQuietLine () )
-		{
-			delay = cyclesPerLine - lineCycle;
-			isAsleep = true;
-		}
-	}
-	else
-		delay = 1;
+	// The last event left out
+	const auto	newCycle = unsigned ( std::bit_width ( passed ) ) - 1;
 
-	eventScheduler.schedule ( *this, (unsigned int)( delay - eventScheduler.phase () ), EVENT_CLOCK_PHI1 );
+	if ( ! lines && newCycle <= lineCycle )
+		return;
+
+	if ( eventScheduler.isCounting () )
+		eventScheduler.countSkipped ( unsigned ( lines * std::popcount ( idleCycles ) + std::popcount ( passed ) - std::popcount ( idleUpTo ( lineCycle ) ) ) );
+
+	rasterClk += event_clock_t ( lines * cyclesPerLine + newCycle ) - event_clock_t ( lineCycle );
+	rasterY += lines;
+	lineCycle = newCycle;
+
+	// It can sleep from the end of a bad line, but never up to another one
+	if ( lines )
+		isBadLine = false;
 }
 //-----------------------------------------------------------------------------
 

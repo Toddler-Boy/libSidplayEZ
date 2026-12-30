@@ -22,6 +22,8 @@
 */
 
 #include <cassert>
+#include <cmath>
+#include <vector>
 #include <memory>
 
 #include "OpAmp.h"
@@ -93,6 +95,30 @@ protected:
 
 	const double voice_voltage_range;
 
+public:
+	/**
+	* Turns the analog output of a voice into the normalized voltage the filter takes.
+	*
+	* The two parts are added as integers: a float sum could be calculated together with the
+	* product, and end up different on other CPUs
+	*/
+	struct VoiceInput final
+	{
+		static constexpr auto	fractionBits = 8;
+
+		float	scale = 0.0f;
+		int		offsets[ 256 ] = {};	// for each envelope value
+
+		[[ nodiscard ]] static sidinline int normalize ( const float value, const float scale, const int offset ) noexcept {	return ( int ( value * scale ) + offset ) >> fractionBits;	}
+	};
+
+	[[ nodiscard ]] const VoiceInput& getVoiceInput () const noexcept	{	return voiceInput;	}
+
+protected:
+	VoiceInput	voiceInput;
+
+	[[ nodiscard ]] int getVoiceOffset ( const double dc ) const noexcept	{	return int ( std::lround ( N16 * ( dc - vmin ) * ( 1 << VoiceInput::fractionBits ) ) );	}
+
 	// Current factor coefficient for op-amp integrators
 	double currFactorCoeff;
 
@@ -104,7 +130,7 @@ protected:
 	// The shared resonance table is built for the default bandpass width offset and
 	// belongs to every other instance, so an instance wanting a different one builds
 	// its own here. Null means the shared table still applies
-	std::unique_ptr<uint16_t[]>	privateResonance;
+	std::shared_ptr<const std::vector<uint16_t>>	privateResonance;
 
 	// Per-instance pointer arrays whose ADDRESSES are stable from the moment
 	// the FilterModelConfig object is allocated.  Their VALUES are filled in
@@ -164,10 +190,10 @@ public:
 	// Filter6581/8580 re-fetch these into their protected base members once the
 	// fmc member is fully constructed.
 	[[ nodiscard ]] uint16_t* getVolume () noexcept { return m_tables ? &m_tables->volume[ 0 ][ 0 ] : nullptr; }
-	[[ nodiscard ]] uint16_t* getResonance () noexcept
+	[[ nodiscard ]] const uint16_t* getResonance () const noexcept
 	{
 		if ( privateResonance )
-			return privateResonance.get ();
+			return privateResonance->data ();
 
 		return m_tables ? &m_tables->resonance[ 0 ][ 0 ] : nullptr;
 	}

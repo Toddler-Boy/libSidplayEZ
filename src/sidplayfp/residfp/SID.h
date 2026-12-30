@@ -109,6 +109,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace reSIDfp
 {
@@ -125,8 +126,6 @@ namespace reSIDfp
 		STRONG
 	};
 }
-
-#include "Dac.h"
 
 #include "DigiCapture.h"
 #include "Filter6581.h"
@@ -159,9 +158,8 @@ private:
 	// External filter that provides high-pass and low-pass filtering to adjust sound tone slightly
 	ExternalFilter	externalFilter;
 
-	// Table of waveforms
-	std::vector<int16_t>	waveTable;
-	std::vector<int16_t>	pulldownTable;
+	// Waveforms and DACs
+	std::shared_ptr<const VoiceTables>	voiceTables;
 
 	// Resampler used by audio generation code
 	StepResampler<is6581 ? 3 : 5>	resampler;
@@ -174,6 +172,10 @@ private:
 
 	// SID voices
 	Voice<is6581>	voice[ numVoices ];
+
+	// An unfinished filter step: its cycles so far, and the voices added up over them
+	unsigned	stepCycles = 0;
+	float		stepLevels[ numVoices ] = {};
 
 	// Register shadow: the raw last-written bytes, serving the digi capture
 	// (each reading mode takes its byte straight from here) and the status
@@ -238,15 +240,6 @@ private:
 	// releases the declick. A normal tune's start-up pokes number a handful, well under this.
 	static constexpr int	STARTUP_DECLICK_DIGI_RUN = 16;
 
-	// Time to live for the last written value
-	int	busValueTtl;
-
-	// Current chip model's bus value TTL
-	static constexpr auto	BUS_TTL_6581 = 0x01D00;
-	static constexpr auto	BUS_TTL_8580 = 0xA2000;
-
-	static constexpr int	modelTTL = is6581 ? BUS_TTL_6581 : BUS_TTL_8580;
-
 	// Time until #voiceSync must be run.
 	unsigned int nextVoiceSync;
 
@@ -256,18 +249,9 @@ private:
 	// Voice DC drift
 	double	voiceDCDrift = 1.0;
 
-	// Last written value
-	uint8_t	busValue;
-
-	/**
-	* Emulated nonlinearity of the envelope DAC
-	*/
-	float	envDAC[ 256 ];
-
-	/**
-	* Emulated nonlinearity of the oscillator DAC
-	*/
-	float	oscDAC[ 4096 ];
+	// Combined waveforms
+	CombinedWaveforms	combinedWaveforms = CombinedWaveforms::AVERAGE;
+	float				combinedThreshold = 1.0f;
 
 	/**
 	* Calculate the number of cycles according to current parameters
@@ -308,35 +292,13 @@ private:
 		updateSync ( 2, 0 );
 	}
 
-	void recalculateDACs () noexcept
+	void updateVoiceTables ()
 	{
-		constexpr auto	ENV_DAC_BITS = 8u;
-		constexpr auto	OSC_DAC_BITS = 12u;
+		// The voices still use the old ones until they get the new ones
+		const auto	previous = std::exchange ( voiceTables, VoiceTables::get ( is6581, combinedWaveforms, combinedThreshold, dacLeakage ) );
 
-		constexpr auto	MOSFET_LEAKAGE_6581 = 0.0075;
-		constexpr auto	MOSFET_LEAKAGE_8580 = 0.0035;
-
-		const auto	dacLeakFactor = ( is6581 ? MOSFET_LEAKAGE_6581 : MOSFET_LEAKAGE_8580 ) * dacLeakage;
-
-		// calculate envelope DAC table
-		{
-			Dac	dacBuilder ( ENV_DAC_BITS, dacLeakFactor );
-			dacBuilder.kinkedDac ( is6581 );
-
-			for ( auto i = 0u; i < ( 1 << ENV_DAC_BITS ); i++ )
-				envDAC[ i ] = float ( dacBuilder.getOutput ( i ) );
-		}
-
-		// calculate oscillator DAC table
-		{
-			Dac	dacBuilder ( OSC_DAC_BITS, dacLeakFactor );
-			dacBuilder.kinkedDac ( is6581 );
-
-			const auto	offset = dacBuilder.getOutput ( 0x7ff, is6581 );// model == MOS6581 ? OFFSET_6581 : OFFSET_8580 );
-
-			for ( auto i = 0u; i < ( 1 << OSC_DAC_BITS ); i++ )
-				oscDAC[ i ] = float ( dacBuilder.getOutput ( i ) - offset );
-		}
+		for ( auto& vce : voice )
+			vce.setTables ( *voiceTables );
 	}
 
 	/**
@@ -411,21 +373,10 @@ private:
 public:
 	SID ()
 	{
-		waveTable = WaveformCalculator::buildWaveTable ();
 
 		reset ();
 
-		recalculateDACs ();
-
-		// set voice tables
-		for ( auto& vce : voice )
-		{
-			vce.setEnvDAC ( envDAC );
-			vce.setWavDAC ( oscDAC );
-			vce.waveformGenerator.setWaveformModels ( waveTable );
-		}
-
-		applyCombinedWaveforms ( CombinedWaveforms::AVERAGE, 1.0f );
+		updateVoiceTables ();
 	}
 
 	/**
@@ -454,10 +405,9 @@ public:
 private:
 	void applyCombinedWaveforms ( CombinedWaveforms cws, const float threshold ) noexcept
 	{
-		WaveformCalculator::buildPulldownTable ( pulldownTable, is6581, cws, threshold );
-
-		for ( auto& vce : voice )
-			vce.waveformGenerator.setPulldownModels ( pulldownTable );
+		combinedWaveforms = cws;
+		combinedThreshold = threshold;
+		updateVoiceTables ();
 	}
 
 public:
@@ -468,7 +418,7 @@ public:
 	void setDacLeakage ( const double leakage ) noexcept
 	{
 		dacLeakage = leakage;
-		recalculateDACs ();
+		updateVoiceTables ();
 	}
 
 	/**
@@ -596,8 +546,9 @@ public:
 		startupDeclickWriteGate = 0;
 		startupDeclickRapidRun = 0;
 
-		busValue = 0;
-		busValueTtl = 0;
+		stepCycles = 0;
+		std::ranges::fill ( stepLevels, 0.0f );
+
 		voiceSync ( false );
 	}
 
@@ -627,54 +578,15 @@ public:
 	}
 
 	/**
-	* Read registers
-	*
-	* Reading a write only register returns the last uint8_t written to any SID register.
-	* The individual bits in this value start to fade down towards zero after a few cycles.
-	* All bits reach zero within approximately $2000 - $4000 cycles.
-	* It has been claimed that this fading happens in an orderly fashion,
-	* however sampling of write only registers reveals that this is not the case.
-	* NOTE: This is not correctly modeled.
-	* The actual use of write only registers has largely been made
-	* in the belief that all SID registers are readable.
-	* To support this belief the read would have to be done immediately
-	* after a write to the same register (remember that an intermediate write
-	* to another register would yield that value instead).
-	* With this in mind we return the last value written to any SID register
-	* for $2000 cycles without modeling the bit fading.
-	*
-	* @param offset SID register to read
-	* @return value read from chip
+	* How long the last value on the data bus can be read from write-only registers, in cycles
 	*/
-	[[ nodiscard ]] sidinline uint8_t read ( int offset ) noexcept
-	{
-		switch ( offset )
-		{
-			case 0x19: // X value of paddle
-			case 0x1a: // Y value of paddle
-				busValue = 0xff;
-				busValueTtl = modelTTL;
-				break;
+	static constexpr int	busValueTtl = is6581 ? 0x01D00 : 0xA2000;
 
-			case 0x1b: // Voice #3 waveform output
-				busValue = voice[ 2 ].waveformGenerator.readOSC ();
-				busValueTtl = modelTTL;
-				break;
-
-			case 0x1c: // Voice #3 ADSR output
-				busValue = voice[ 2 ].envelopeGenerator.readENV ();
-				busValueTtl = modelTTL;
-				break;
-
-			default:
-				// Reading from a write-only or non-existing register makes the bus discharge faster.
-				// Emulate this by halving the residual TTL.
-				busValueTtl /= 2;
-				break;
-		}
-
-		return busValue;
-	}
+	/**
+	* The registers of voice 3 that can be read. All others don't depend on what the chip does
+	*/
+	[[ nodiscard ]] sidinline uint8_t readOSC3 () const noexcept	{	return voice[ 2 ].waveformGenerator.readOSC ();	}
+	[[ nodiscard ]] sidinline uint8_t readENV3 () const noexcept	{	return voice[ 2 ].envelopeGenerator.readENV ();	}
 
 	/**
 	* Write registers.
@@ -687,8 +599,9 @@ public:
 		lastpoke[ offset & 0x1f ] = value;
 		digi.countWrite ( offset, value );
 
-		busValue = value;
-		busValueTtl = modelTTL;
+		// The filter has to be at the current cycle, for the voices their sums are enough
+		if ( stepCycles && offset >= 0x15 ) [[ unlikely ]]
+			(void)finishStep ();
 
 		switch ( offset )
 		{
@@ -797,15 +710,160 @@ public:
 	}
 
 	/**
+	* Does every cycle leave everything but the external filter as it is?
+	*/
+	[[ nodiscard ]] bool isResting () const noexcept
+	{
+		return filter.isResting () && std::ranges::all_of ( voice, [] ( const auto& vce ) { return vce.waveformGenerator.isResting () && vce.envelopeGenerator.isResting (); } );
+	}
+
+	/**
+	* Clock a resting chip
+	*
+	* @param cycles a multiple of the filter step
+	*/
+	void holdLevel ( const unsigned cycles ) noexcept
+	{
+		float	levels[ 3 ] = {};
+
+		for ( auto i = 0; i < 3; ++i )
+		{
+			voice[ i ].clock ( filterCycles, {}, levels[ i ] );
+			voice[ i ].envelopeGenerator.skipSteady ( cycles - filterCycles );
+		}
+
+		externalFilter.hold ( clockFilter ( levels, filterCycles ), cycles / filterCycles, filterCycles );
+	}
+
+	/**
+	* The cycles until the filter step is complete
+	*/
+	[[ nodiscard ]] sidinline unsigned missingCycles () const noexcept	{	return resampler.missingCycles () - stepCycles;	}
+
+	/**
 	* Without a register access in between, the filter takes whole steps only
 	*
 	* @return how many of the cycles to clock now, the others have to wait for more
 	*/
 	[[ nodiscard ]] sidinline unsigned wholeSteps ( const unsigned cycles ) const noexcept
 	{
-		const auto	missing = resampler.missingCycles ();
+		const auto	missing = missingCycles ();
 
 		return cycles < missing ? 0 : cycles - ( cycles - missing ) % filterCycles;
+	}
+
+	// The input of the filter for a block of steps
+	struct VoiceSteps final
+	{
+		static constexpr auto	maxSteps = Voice<is6581>::maxSteps;
+
+		int		voltages[ numVoices ][ maxSteps ];
+		uint8_t	envelopes[ numVoices ][ maxSteps ];
+	};
+	static_assert ( filterCycles == Voice<is6581>::Oscillator::stepCycles );
+
+	/**
+	* Clock a block of whole filter steps without a sync in it. One voice after the other and then all
+	* that comes after them, so each of these loops has what it needs in registers
+	*/
+	template <typename Fn>
+	sidinline void clockSteps ( const unsigned count, Fn&& newSample ) noexcept
+	{
+		// Every voice can ring modulate the next one
+		const typename Voice<is6581>::Oscillator::Phase	phases[ numVoices ] = { voice[ 2 ].waveformGenerator.getPhase (), voice[ 0 ].waveformGenerator.getPhase (), voice[ 1 ].waveformGenerator.getPhase () };
+
+		VoiceSteps	steps;
+
+		for ( auto v = 0; v < numVoices; ++v )
+			voice[ v ].clockSteps ( count, phases[ v ], filter.getVoiceInput (), steps.voltages[ v ], filter.needsEnvelope ( v ) ? steps.envelopes[ v ] : nullptr );
+
+		int		outputs[ VoiceSteps::maxSteps ];
+		auto	external = externalFilter;
+		auto	numOutputs = 0;
+
+		filter.clock ( steps, count, filterCycles, [ & ] ( const int level ) sidinline_lambda
+		{
+			outputs[ numOutputs++ ] = external.clock ( level + INT16_MIN, filterCycles );
+		} );
+
+		externalFilter = external;
+
+		resampler.inputSteps ( outputs, count, newSample );
+	}
+
+	/**
+	* Clock the voices only, up to the end of the filter step at most
+	*/
+	void clockVoices ( const unsigned cycles, const bool isEntangled ) noexcept
+	{
+		auto&	[ o1, o2, o3 ] = stepLevels;
+
+		for ( auto left = cycles; left; )
+		{
+			const auto	run = std::min ( left, nextVoiceSync );
+
+			if ( ! isEntangled ) [[ likely ]]
+			{
+				// Every voice can ring modulate the next one
+				const auto	phase1 = voice[ 0 ].waveformGenerator.getPhase ();
+				const auto	phase2 = voice[ 1 ].waveformGenerator.getPhase ();
+
+				voice[ 0 ].clock ( run, voice[ 2 ].waveformGenerator.getPhase (), o1 );
+				voice[ 1 ].clock ( run, phase1, o2 );
+				voice[ 2 ].clock ( run, phase2, o3 );
+			}
+			else
+			{
+				clockEntangled ( run, o1, o2, o3 );
+			}
+
+			left -= run;
+			if ( nextVoiceSync -= run; ! nextVoiceSync ) [[ unlikely ]]
+				voiceSync ( true );
+		}
+
+		stepCycles += cycles;
+	}
+
+	/**
+	* Take the filter and all after it to the cycle the voices are at
+	*
+	* @return true if there is a new output sample, only a complete step can bring one
+	*/
+	[[ nodiscard ]] bool finishStep () noexcept
+	{
+		const auto	level = clockFilter ( stepLevels, stepCycles );
+		const auto	hasSample = resampler.input ( clockExternalFilter ( level, stepCycles ), stepCycles );
+
+		std::ranges::fill ( stepLevels, 0.0f );
+		stepCycles = 0;
+
+		return hasSample;
+	}
+
+	/**
+	* Clock the filter by one step
+	*
+	* @param levels the voices, added up over the step
+	* @return the input of the external filter
+	*/
+	[[ nodiscard ]] int clockFilter ( const float ( &levels )[ numVoices ], const unsigned cycles ) noexcept
+	{
+		VoiceSteps	step;
+
+		const auto&	input = filter.getVoiceInput ();
+		const auto	average = input.scale / float ( cycles );
+
+		for ( auto v = 0; v < numVoices; ++v )
+		{
+			const auto	envelope = step.envelopes[ v ][ 0 ] = voice[ v ].envelopeGenerator.output ();
+			step.voltages[ v ][ 0 ] = input.normalize ( levels[ v ], average, input.offsets[ envelope ] );
+		}
+
+		auto	output = 0;
+		filter.clock ( step, 1, cycles, [ &output ] ( const int level ) sidinline_lambda {	output = level + INT16_MIN;	} );
+
+		return output;
 	}
 
 	/**
@@ -817,16 +875,6 @@ public:
 	*/
 	sidinline int clock ( unsigned int cycles, int16_t* buf, int8_t* volRegBuf ) noexcept
 	{
-		// ageBusValue
-		if ( busValueTtl ) [[ likely ]]
-		{
-			if ( busValueTtl -= cycles; busValueTtl <= 0 ) [[ unlikely ]]
-			{
-				busValue = 0;
-				busValueTtl = 0;
-			}
-		}
-
 		// Maintain the start-up declick window: active for a guaranteed minimum, then
 		// until the first note trigger (startupDeclickNoteSeen, set from a gate bit in
 		// write()), released also at the safety cap. Only the two countdowns live in the
@@ -846,54 +894,13 @@ public:
 				startupDeclickActive = false;
 		}
 
-		// Voice outputs added up since the last filter step
-		auto	o1 = 0.0f;
-		auto	o2 = 0.0f;
-		auto	o3 = 0.0f;
-		auto	pending = 0u;
-		auto	stepLength = resampler.missingCycles ();
+		auto	numSamples = 0;
 
-		auto output = [ & ] () sidinline_lambda -> int
+		auto newSample = [ & ] () sidinline_lambda
 		{
-			static constexpr float	scale[] = { 0.0f, 1.0f, 1.0f / 2, 1.0f / 3, 1.0f / 4, 1.0f / 5, 1.0f / 6, 1.0f / 7, 1.0f / 8 };
+			const auto	sample = buf[ numSamples ] = resampler.output ();
 
-			const auto	r = scale[ pending ];
-
-			if constexpr ( is6581 )
-			{
-				const auto	env1 = voice[ 0 ].envelopeGenerator.output ();
-				const auto	env2 = voice[ 1 ].envelopeGenerator.output ();
-				const auto	env3 = voice[ 2 ].envelopeGenerator.output ();
-
-				const auto	input = int ( filter.clock ( o1 * r, o2 * r, o3 * r, env1, env2, env3, pending ) );
-				return clockExternalFilter ( input + INT16_MIN, pending );
-			}
-			else
-			{
- 				const auto	input = int ( filter.clock ( o1 * r, o2 * r, o3 * r, pending ) );
- 				return clockExternalFilter ( input + INT16_MIN, pending );
- 			}
-		};
-
-		auto    s = 0;
-
-		// A call here would keep the sums above in memory instead of registers
-		auto stepFilter = [ & ] () sidinline_lambda
-		{
-			const auto	out = output ();
-
-			if ( resampler.input ( out, pending ) )
-			{
-				buf[ s ] = resampler.output ();
-
-				volRegBuf[ s ] = digi.capture ( lastpoke, voice, buf[ s ] );
-
-				++s;
-			}
-
-			pending = 0;
-			stepLength = filterCycles;
-			o1 = o2 = o3 = 0.0f;
+			volRegBuf[ numSamples++ ] = digi.capture ( lastpoke, voice, sample );
 		};
 
 		// A voice that ring modulates another one, but changes its own oscillator on the way: no
@@ -905,50 +912,68 @@ public:
 
 		const auto	isEntangled = is6581 && ( ringModulates ( 2, 0 ) || ringModulates ( 0, 1 ) || ringModulates ( 1, 2 ) );
 
-		while ( cycles ) [[ likely ]]
+		// Some digi modes look at the voices with every sample
+		const auto	needsVoices = digi.needsVoices ();
+
+		while ( cycles )
 		{
-			if ( const auto delta_t = std::min ( nextVoiceSync, cycles ); delta_t > 0 ) [[ likely ]]
+			// Up to the next sync
+			auto	steps = std::min ( { cycles / filterCycles, nextVoiceSync / filterCycles, VoiceSteps::maxSteps } );
+
+			if ( needsVoices )
+				steps = std::min ( steps, resampler.stepsToOutput () );
+
+			if ( steps && missingCycles () == filterCycles && ! isEntangled && ! startupDeclickPending ) [[ likely ]]
 			{
-				for ( auto left = delta_t; left; )
-				{
-					// Up to the next filter step
-					const auto	run = std::min ( left, stepLength - pending );
+				clockSteps ( steps, newSample );
 
-					if ( ! isEntangled ) [[ likely ]]
-					{
-						// Every voice can ring modulate the next one
-						const auto	phase1 = voice[ 0 ].waveformGenerator.getPhase ();
-						const auto	phase2 = voice[ 1 ].waveformGenerator.getPhase ();
+				const auto	clocked = steps * filterCycles;
 
-						voice[ 0 ].clock ( run, voice[ 2 ].waveformGenerator.getPhase (), o1 );
-						voice[ 1 ].clock ( run, phase1, o2 );
-						voice[ 2 ].clock ( run, phase2, o3 );
-					}
-					else
-					{
-						clockEntangled ( run, o1, o2, o3 );
-					}
-
-					left -= run;
-					pending += run;
-
-					if ( pending == stepLength )
-						stepFilter ();
-				}
-
-				cycles -= delta_t;
-				nextVoiceSync -= delta_t;
+				cycles -= clocked;
+				if ( nextVoiceSync -= clocked; ! nextVoiceSync ) [[ unlikely ]]
+					voiceSync ( true );
 			}
+			else
+			{
+				const auto	clocked = std::min ( cycles, missingCycles () );
 
-			if ( ! nextVoiceSync ) [[ unlikely ]]
-				voiceSync ( true );
+				clockVoices ( clocked, isEntangled );
+				cycles -= clocked;
+
+				if ( ! missingCycles () && finishStep () )
+					newSample ();
+			}
 		}
 
-		// A register write can follow, it has to find the filter at the current cycle
-		if ( pending )
-			stepFilter ();
+		return numSamples;
+	}
 
-		return s;
+	/**
+	* Clock any number of cycles without the samples. Once nothing moves in the chip anymore, only the
+	* external filter goes on, the rest starts again early enough to be back in step at the end
+	*
+	* @param buf audio output buffer, has to hold a round of the resampler
+	*/
+	void clockUnheard ( unsigned int cycles, int16_t* buf, int8_t* volRegBuf ) noexcept
+	{
+		const auto	round = resampler.roundCycles ();
+
+		while ( cycles )
+		{
+			// The first time up to a whole filter step
+			const auto	length = std::min ( cycles, wholeSteps ( round ) );
+
+			(void)clock ( length, buf, volRegBuf );
+			cycles -= length;
+
+			if ( cycles >= 2 * round && isResting () )
+			{
+				const auto	skipped = ( cycles / round - 1 ) * round;
+
+				holdLevel ( skipped );
+				cycles -= skipped;
+			}
+		}
 	}
 
 	/**

@@ -17,6 +17,7 @@
 *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -57,10 +58,18 @@ public:
 
 	[[ nodiscard ]] int getBufferPos () const noexcept	{	return bufferPos;		}
 	void setBufferPos ( const int pos ) noexcept		{	bufferPos = pos;		}
+
+	/**
+	* Drop all samples but the last one: this chip can be one ahead of the SIDs, never behind
+	*/
+	void dropSamples () noexcept
+	{
+		buffer[ 0 ] = buffer[ size_t ( std::max ( bufferPos, 1 ) - 1 ) ];
+		bufferPos = 1;
+	}
 	[[ nodiscard ]] int16_t* getBuffer () noexcept		{	return buffer.data ();	}
 
 private:
-	[[ nodiscard ]] int nextSample () noexcept;
 
 	EventScheduler&	eventScheduler;
 	Bank&			openBus;
@@ -70,14 +79,15 @@ private:
 
 	event_clock_t	accessClock = 0;
 
-	// Chip samples per C64 cycle, and the position between two of them, as 0.32 fixed point
-	uint32_t	samplesPerCycle = 0;
-	uint32_t	samplePosition = 0;
+	// Since the last chip sample. The unit is a fraction of a cycle that both lengths are multiples of,
+	// and the first sample is due at once
+	uint64_t	time = 1;
+	unsigned	cycleLength = 1;
+	unsigned	sampleLength = 1;
 
-	int32_t		heldSample = 0;
 	int32_t		dcLevel = 0;
 
-	reSIDfp::TwoPassSincResampler<2>	resampler;
+	reSIDfp::SincResampler	resampler;
 
 	std::array<int16_t, 5'000>	buffer;
 	int		bufferPos = 0;

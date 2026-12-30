@@ -25,9 +25,11 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 #include "Integrator6581.h"
 #include "OpAmp.h"
+#include "TableCache.h"
 
 namespace reSIDfp
 {
@@ -142,6 +144,7 @@ void FilterModelConfig6581::updateVoiceDC () noexcept
 	{
 		voiceDC[ i ] = 5.0 * VOLTAGE_SKEW * voiceDCBias + ( voiceDCDrift * 0.2143 + waveDC ) * envDac.getOutput ( i );
 		normalizedVoiceDC[ i ] = int ( N16 * ( voiceDC[ i ] - vmin ) );
+		voiceInput.offsets[ i ] = getVoiceOffset ( voiceDC[ i ] );
 	}
 }
 //-----------------------------------------------------------------------------
@@ -247,13 +250,23 @@ FilterModelConfig6581::FilterModelConfig6581 ()
 		vcr_nVg_ptr  = m_tables6581->vcr_nVg;
 	}
 
-	// vcr_n_Ids_term depends on uCox, C, and vcrSaturation — always per-instance.
 	clFilterVcrIds ();
 }
 //-----------------------------------------------------------------------------
 
-void FilterModelConfig6581::clFilterVcrIds () noexcept
+void FilterModelConfig6581::clFilterVcrIds ()
 {
+	static TableCache<std::tuple<double, double, double>, VcrTable>	cache;
+
+	vcr_n_Ids_term = cache.get ( { uCox, C, vcrSaturation }, [ this ] { return buildVcrIds (); } );
+}
+//-----------------------------------------------------------------------------
+
+std::shared_ptr<const FilterModelConfig6581::VcrTable> FilterModelConfig6581::buildVcrIds () const
+{
+	auto	result = std::make_shared<VcrTable> ();
+	auto&	table = *result;
+
 	//  EKV model:
 	//
 	//  Ids = Is * (if - ir)
@@ -292,7 +305,7 @@ void FilterModelConfig6581::clFilterVcrIds () noexcept
 		const auto	f_lin = std::max ( 0.0, log2 * log2 + log2 * x );
 
 		// Scaled by m*2^15
-		vcr_n_Ids_term[ i ] = uint16_t ( scale * ( sat * f_ekv + lin * f_lin ) );
+		table[ size_t ( i ) ] = uint16_t ( scale * ( sat * f_ekv + lin * f_lin ) );
 	}
 
 	// --- Large-signal transconductance correction ---
@@ -325,15 +338,17 @@ void FilterModelConfig6581::clFilterVcrIds () noexcept
 		};
 
 		const auto	chord_ekv     = ekvAt ( i_hi ) - ekvAt ( i_lo );
-		const auto	chord_blended = double ( vcr_n_Ids_term[ i_hi ] ) - double ( vcr_n_Ids_term[ i_lo ] );
+		const auto	chord_blended = double ( table[ size_t ( i_hi ) ] ) - double ( table[ size_t ( i_lo ) ] );
 
 		if ( chord_blended > 0.0 )
 		{
 			const auto	k = chord_ekv / chord_blended;
 			for ( auto i = 0; i < ( 1 << 16 ); i++ )
-				vcr_n_Ids_term[ i ] = uint16_t ( std::min ( double ( vcr_n_Ids_term[ i ] ) * k, 65535.0 ) );
+				table[ size_t ( i ) ] = uint16_t ( std::min ( double ( table[ size_t ( i ) ] ) * k, 65535.0 ) );
 		}
 	}
+
+	return result;
 }
 //-----------------------------------------------------------------------------
 
@@ -363,21 +378,27 @@ void FilterModelConfig6581::setResonance ( double resonance ) noexcept
 		return;
 	}
 
-	if ( ! privateResonance )
-		privateResonance = std::make_unique<uint16_t[]> ( resonanceTableSize );
+	// Few chips have their own, but then all of their tunes need it
+	static TableCache<double, std::vector<uint16_t>, 2>	cache;
 
-	// Build the resonance table with a constant floor added to the feedback
-	// coefficient (≈ 1/Q). More feedback means more damping, a wider band with
-	// lower resonance. This also widens the maximum-resonance register
-	// (whose feedback is 0), modelling weak chips whose resonance never
-	// narrowed much.
-	OpAmp	opampModel ( std::vector<Spline::Point> ( std::begin ( opamp_voltage_6581 ), std::end ( opamp_voltage_6581 ) ), Vddt, vmin, vmax );
+	privateResonance = cache.get ( offset, [ this, offset ]
+	{
+		// Build the resonance table with a constant floor added to the feedback
+		// coefficient (≈ 1/Q). More feedback means more damping, a wider band with
+		// lower resonance. This also widens the maximum-resonance register
+		// (whose feedback is 0), modelling weak chips whose resonance never
+		// narrowed much.
+		OpAmp	opampModel ( std::vector<Spline::Point> ( std::begin ( opamp_voltage_6581 ), std::end ( opamp_voltage_6581 ) ), Vddt, vmin, vmax );
 
-	double	resonance_n[ 16 ];
-	for ( auto n8 = 0; n8 < 16; n8++ )
-		resonance_n[ n8 ] = ( ~n8 & 0xF ) / 8.0 + offset;
+		double	resonance_n[ 16 ];
+		for ( auto n8 = 0; n8 < 16; n8++ )
+			resonance_n[ n8 ] = ( ~n8 & 0xF ) / 8.0 + offset;
 
-	buildResonanceTable ( opampModel, resonance_n, privateResonance.get () );
+		auto	table = std::make_shared<std::vector<uint16_t>> ( resonanceTableSize );
+		buildResonanceTable ( opampModel, resonance_n, table->data () );
+
+		return table;
+	} );
 }
 //-----------------------------------------------------------------------------
 

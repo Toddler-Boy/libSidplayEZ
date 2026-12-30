@@ -23,6 +23,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 
 #include "FilterModelConfig6581.h"
 
@@ -163,9 +164,6 @@ namespace reSIDfp
 class Integrator6581 final
 {
 private:
-	int vx = 0;
-	int vc = 0;
-
 	const double	wlSnake;
 	uint16_t		nSnake;
 
@@ -187,7 +185,7 @@ private:
 
 	const uint16_t* const	opamp_rev_biased;	// indexed by vc >> 15, the constant offset is in the pointer
 	const uint16_t* const	vcr_nVg;
-	const uint16_t* const	vcr_n_Ids_biased;	// indexed by nVg - Vx, the constant part of kVgt - Vx is in the pointer
+	const uint16_t*			vcr_n_Ids_biased;	// indexed by nVg - Vx, the constant part of kVgt - Vx is in the pointer
 
 public:
 	Integrator6581 ( const FilterModelConfig6581& _fmc )
@@ -202,18 +200,17 @@ public:
 		, vcr_nVg ( _fmc.getVcr_nVgPtr () )
 		, vcr_n_Ids_biased ( _fmc.getVcr_n_Ids_termPtr () + ( 1 << 15 ) - nVt_nVmin )
 	{
-		vx = getRestingPoint ();
+		state.vx = getRestingPoint ();
 	}
 
 	// Output with no charge on the capacitor, where input = output and no current flows
 	[[ nodiscard ]] int getRestingPoint () const noexcept { return opamp_rev_biased[ 0 ]; }
 
-	// No current flows with this input, however long and for any cutoff
-	[[ nodiscard ]] sidinline bool isAtRest ( const int64_t vi ) const noexcept { return vi == vx; }
-
-	sidinline void refreshSnakeFactor () noexcept
+	// After a change in the model configuration
+	void refresh () noexcept
 	{
 		nSnake = fmc.getNormalizedCurrentFactor<13> ( wlSnake );
+		vcr_n_Ids_biased = fmc.getVcr_n_Ids_termPtr () + ( 1 << 15 ) - nVt_nVmin;
 	}
 
 	sidinline void setVw ( uint16_t Vw ) noexcept
@@ -223,8 +220,47 @@ public:
 
 	// 64 bit from the lookups on, so nothing on the way to the result needs a conversion
 	// cycles = how much time the step covers
-	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept
+	sidinline int64_t solve ( int64_t vi, int64_t cycles ) noexcept	{	return solve ( state, vi, cycles );	}
+
+	// The state from outside, a copy of it can stay in registers during a loop
+	struct State final
 	{
+		int	vx = 0;
+		int	vc = 0;
+
+		// No current flows with this input, however long and for any cutoff
+		[[ nodiscard ]] sidinline bool isAtRest ( const int64_t vi ) const noexcept { return vi == vx; }
+	};
+
+	/**
+	* The VCR opens with the voltage, no matter how low the cutoff is. Close to the resting point it's as slow
+	* as it should be, but with loud inputs everything happens within a few cycles
+	*/
+	[[ nodiscard ]] static sidinline bool isQuiet ( const int64_t vi ) noexcept	{	return vi > 17'000 && vi < 27'000;	}
+	[[ nodiscard ]] static sidinline bool isLoud ( const int64_t vi ) noexcept	{	return vi > 34'000;	}
+
+	/**
+	* Is the cutoff so low that a step of that many cycles is still a small one?
+	*/
+	[[ nodiscard ]] bool isSlow ( const int cycles ) const noexcept
+	{
+		// The part of an input change that arrives at the output with one step
+		constexpr auto	probe = 1024;
+		constexpr auto	limit = int ( 0.2 * probe );
+
+		State	rest { getRestingPoint (), 0 };
+
+		return std::abs ( solve ( rest, rest.vx + probe, cycles ) - getRestingPoint () ) <= limit;
+	}
+
+	[[ nodiscard ]] sidinline State getState () const noexcept			{	return state;	}
+	sidinline void setState ( const State& newState ) noexcept			{	state = newState;	}
+
+	[[ nodiscard ]] sidinline int64_t solve ( State& st, int64_t vi, int64_t cycles ) const noexcept
+	{
+		const auto	vx = st.vx;
+		const auto	vc = st.vc;
+
 		// Make sure Vgst>0 so we're not in subthreshold mode
 		assert ( vx < nVddt );
 
@@ -249,7 +285,7 @@ public:
 			const double nVp = static_cast<double>( nVgate - nVt ) / n; // Pinch-off voltage
 			const auto	nVg = int64_t ( nVp + 0.5 ) + nVt;
 		#else
-			const auto	nVg = int64_t ( vcr_nVg[ ( nVddt_Vw_2 + ( Vgdt_2 >> 1 ) ) >> 16 ] );
+			const auto	nVg = int64_t ( vcr_nVg[ ( 2 * uint64_t ( nVddt_Vw_2 ) + Vgdt_2 ) >> 17 ] );
 		#endif
 
 		// VCR voltages for EKV model table lookup, 64 bit so they index without a conversion
@@ -272,23 +308,26 @@ public:
 			n = 1.0 + ( gamma / ( 2.0 * sqrt ( Vp + phi + 4.0 * fmc.getUt () ) ) );
 			assert ( ( n > 1.2 ) && ( n < 1.8 ) );
 		#else
-			const auto	n_I_vcr = ( int64_t ( vcr_n_Ids_biased[ nVg_Vs ] ) - int64_t ( vcr_n_Ids_biased[ nVg_Vd ] ) ) << 15;
+			const auto	n_I_vcr = int64_t ( vcr_n_Ids_biased[ nVg_Vs ] ) - int64_t ( vcr_n_Ids_biased[ nVg_Vd ] );
 		#endif
 
-		// Change in capacitor charge.
-		const auto	newVc = vc + cycles * ( n_I_snake + n_I_vcr );
+		// Change in capacitor charge. The VCR current comes last, everything else can be ready by then
+		const auto	newVc = ( vc + cycles * n_I_snake ) + n_I_vcr * ( cycles << 15 );
 
 		// vx = g(vc)
 		const auto	tmp = newVc >> 15;
 		assert ( tmp >= -( 1 << 15 ) && tmp < ( 1 << 15 ) );
 		const auto	newVx = int64_t ( opamp_rev_biased[ tmp ] );
 
-		vc = int ( newVc );
-		vx = int ( newVx );
+		st.vc = int ( newVc );
+		st.vx = int ( newVx );
 
 		// Return vo
 		return newVx - ( newVc >> 14 );
 	}
+
+private:
+	State	state;
 };
 
 } // namespace reSIDfp

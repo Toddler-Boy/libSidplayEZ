@@ -54,6 +54,8 @@ FilterModelConfig::FilterModelConfig ( double vvr, double c, double vdd, double 
 
 	setUCoxAndCap ( ucox, c );
 
+	voiceInput.scale = float ( N16 * voice_voltage_range * ( 1 << VoiceInput::fractionBits ) );
+
 	// opamp_rev and all lookup tables are built by derived-class constructors
 	// after they have created and assigned a SharedFilterTables instance.
 }

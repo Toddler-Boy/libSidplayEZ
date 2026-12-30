@@ -48,9 +48,9 @@ public:
 	[[ nodiscard ]] uint8_t readStatus () const noexcept;
 
 	/**
-	* Run the chip for one sample
+	* Run the chip for this many samples
 	*/
-	[[ nodiscard ]] int16_t clock () noexcept;
+	void clock ( int* out, int count ) noexcept;
 
 	/**
 	* Pitch and volume of every voice, as its carrier plays them. The rhythm section has
@@ -64,6 +64,12 @@ private:
 	static constexpr auto	numLatches = 12;
 	static constexpr auto	numLateOperators = 3;
 	static constexpr auto	allChannels = ( 1u << numChannels ) - 1;
+
+	// The tremolo moves on after as many samples
+	static constexpr auto	maxBlock = 64;
+
+	// The envelope can't move at all
+	static constexpr uint8_t	noRate = 16;
 
 	enum class Stage : uint8_t { attack, decay, sustain, release };
 
@@ -80,7 +86,7 @@ private:
 		uint8_t		keys = 0;				// one bit for the channel, one for the rhythm section
 		std::array<uint8_t, 4>	rates = {};	// per stage, 0 = the envelope stands still
 
-		uint8_t		envelopeRate = 0;		// the current one, without its lower two bits
+		uint8_t		envelopeRate = noRate;	// the current one, without its lower two bits
 		bool		isMuted = true;
 		bool		isSteady = false;		// the envelope, until its next step
 
@@ -96,6 +102,9 @@ private:
 		uint8_t		sustainLevel = 0;
 		uint8_t		release = 0;
 		uint8_t		waveform = 0;
+
+		// What it adds to the mix
+		[[ nodiscard ]] sidinline int audibleOut () const noexcept	{	return isMuted ? 0 : out;	}
 
 		// Silent, and only a key can change that
 		[[ nodiscard ]] sidinline bool isIdle () const noexcept	{	return keys == 0 && stage == Stage::release && envelope == 0x1FF;	}
@@ -128,8 +137,34 @@ private:
 		bool		masked = false;
 		bool		expired = false;
 
-		[[ nodiscard ]] bool clock () noexcept;
+		bool clock ( uint32_t ticks ) noexcept;
 		void control ( bool start, bool mask ) noexcept;
+	};
+
+	// All envelopes share one counter, this is what it tells them in one sample
+	struct EnvelopeClock
+	{
+		bool		isTick = false;			// slow rates only move on every other sample
+		uint8_t		shift = 0;
+		uint8_t		step = 0;
+	};
+
+	struct Block
+	{
+		int			length;
+
+		// The last operators count one sample later
+		std::array<int, maxBlock + 1>	mix;
+
+		std::array<EnvelopeClock, maxBlock + 1>	clocks;
+		std::array<uint64_t, noRate + 1>	moves;	// one bit for every sample in which envelopes with this rate can move
+	};
+
+	// All with the same kind of connection
+	struct ChannelList
+	{
+		std::array<int, numChannels>	channelNos;
+		size_t		count = 0;
 	};
 
 	struct State
@@ -143,9 +178,8 @@ private:
 		std::array<int16_t, numOperators>	mixGains = {};
 		std::array<int, numLateOperators>	lateLevels = {};
 
-		// Operators whose envelope only changes with its next step, one bit each, and the rates that may step now
+		// Operators whose envelope only changes with its next step, one bit each
 		uint32_t	steady = 0;
-		uint32_t	movingRates = 0xF000;
 
 		// Channels that get skipped, one bit each, and the first sample they missed
 		uint32_t	asleep = 0;
@@ -153,14 +187,13 @@ private:
 
 		int32_t		mix = 0;
 		uint32_t	noise = 1;
+		uint32_t	missedNoise = 0;		// in samples
 		uint32_t	sampleCount = 0;
-		bool		hasLatched = false;
+		uint32_t	latched = 0;			// one bit per latch
 
 		uint32_t	envelopeCount = 0;
 		bool		envelopeCarry = false;
-		bool		envelopeTick = false;	// slow envelope rates only move on every other sample
-		uint8_t		envelopeShift = 0;
-		uint8_t		envelopeStep = 0;
+		EnvelopeClock	envelopeClock;
 
 		uint8_t		tremoloPos = 0;
 		uint8_t		tremolo = 0;
@@ -186,27 +219,45 @@ private:
 	State	state;
 
 	void updateFrequency ( int channelNo ) noexcept;
-	void updateOperator ( int operatorNo ) noexcept;
+	void updatePitch ( int operatorNo ) noexcept;
+	void updateRates ( int operatorNo ) noexcept;
 	void updateMixGains () noexcept;
 	void applyLatch ( int latchNo ) noexcept;
 	void writeFrequency ( uint8_t reg, uint8_t value ) noexcept;
 	void writeRhythm ( uint8_t value ) noexcept;
 
-	template <int operatorNo> [[ nodiscard ]] int rhythmPhase ( int phase ) noexcept;
-	[[ nodiscard ]] int envelopeStep ( int rate ) const noexcept;
-	template <int operatorNo> [[ nodiscard ]] int clockOperator () noexcept;
-	template <int operatorNo> [[ nodiscard ]] int clockAndMix () noexcept;
 	void updateVibrato ( Operator& op, const Channel& channel ) const noexcept;
 	void updateVibratos () noexcept;
-	[[ nodiscard ]] bool clockEnvelope ( Operator& op ) const noexcept;
+
+	[[ nodiscard ]] static int envelopeStep ( int rate, EnvelopeClock clock ) noexcept;
+	[[ nodiscard ]] bool clockEnvelope ( Operator& op, EnvelopeClock clock ) const noexcept;
 	[[ nodiscard ]] static int feedbackOffset ( const Operator& modulator, const Channel& channel ) noexcept;
+	template <int operatorNo> [[ nodiscard ]] uint32_t drumPhase ( uint32_t phase ) noexcept;
+
+	template <typename Fn> void clockOperator ( const Block& block, int i, int operatorNo, int phaseOffset, Fn&& changePhase ) noexcept;
+	void clockModulator ( const Block& block, int i, int channelNo ) noexcept;
+	void clockCarrier ( const Block& block, int i, int channelNo ) noexcept;
+	void addToMix ( Block& block, int i, int operatorNo ) const noexcept;
+
+	[[ nodiscard ]] int steadySamples ( const Block& block, int i, int operatorNo ) const noexcept;
+	template <bool hasFeedback, bool isAdditive, size_t count> void playSteady ( Block& block, const int* channelNos, int start, int end ) noexcept;
+	template <bool hasFeedback, bool isAdditive, size_t count> void playGroup ( Block& block, const int* channelNos, int i ) noexcept;
+	void playChannels ( Block& block, const ChannelList& list, int start ) noexcept;
+	void playDrums ( Block& block ) noexcept;
+	void playAwake ( Block& block ) noexcept;
+	void playBlock ( int* out, int length ) noexcept;
+	[[ nodiscard ]] int blockLength () const noexcept;
+
 	[[ nodiscard ]] static int16_t idleOutput ( const Operator& op, int phaseOffset ) noexcept;
-	void sleepIfIdle ( int channelNo ) noexcept;
+	bool sleepIfIdle ( int channelNo ) noexcept;
 	void wakeChannels ( uint32_t channels, uint32_t nextSample ) noexcept;
 	void catchUp ( int channelNo, uint32_t samples ) noexcept;
+
 	void clockNoise () noexcept;
+	void catchUpNoise () noexcept;
+	[[ nodiscard ]] uint8_t getTremolo () const noexcept;
 	void clockLfos () noexcept;
-	void clockEnvelopeCounter () noexcept;
+	void clockEnvelopeCounter ( Block& block ) noexcept;
 };
 //-----------------------------------------------------------------------------
 

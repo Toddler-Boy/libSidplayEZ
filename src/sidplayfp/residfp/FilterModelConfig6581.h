@@ -21,6 +21,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <array>
 #include <memory>
 #include <mutex>
 
@@ -88,11 +89,13 @@ private:
 	// ------------------------------------------------------------------
 
 	// VCR drain-current term — rebuilt by setFilter_uCoxAndCap / setVcrSaturation.
-	uint16_t	vcr_n_Ids_term[ 1 << 16 ];	//-V730_NOINIT initialized in constructor
+	using VcrTable = std::array<uint16_t, 1 << 16>;
+	std::shared_ptr<const VcrTable>	vcr_n_Ids_term;
 
 	double	vcrSaturation = 1.0;	// 0.0 = linear VCR, 1.0 = full EKV nonlinearity
 
-	void clFilterVcrIds () noexcept;
+	void clFilterVcrIds ();
+	[[ nodiscard ]] std::shared_ptr<const VcrTable> buildVcrIds () const;
 	[[ nodiscard ]] sidinline double getDacZero ( double adjustment ) const noexcept {	return dac_zero + adjustment;	}
 
 	// Voice DC offset LUT (depends on the drift and wave-offset parameters).
@@ -162,9 +165,9 @@ public:
 	[[ nodiscard ]] double getWL_snake () const noexcept { return WL_snake; }
 
 	[[ nodiscard ]] sidinline uint16_t getVcr_nVg ( const int i ) const noexcept {	return vcr_nVg_ptr[ i ]; }
-	[[ nodiscard ]] sidinline unsigned int getVcr_n_Ids_term ( const int i ) const noexcept {	return vcr_n_Ids_term[ i ]; }
+	[[ nodiscard ]] sidinline unsigned int getVcr_n_Ids_term ( const int i ) const noexcept {	return ( *vcr_n_Ids_term )[ size_t ( i ) ]; }
 	[[ nodiscard ]] sidinline const uint16_t* getVcr_nVgPtr () const noexcept { return vcr_nVg_ptr; }
-	[[ nodiscard ]] sidinline const uint16_t* getVcr_n_Ids_termPtr () const noexcept { return vcr_n_Ids_term; }
+	[[ nodiscard ]] sidinline const uint16_t* getVcr_n_Ids_termPtr () const noexcept { return vcr_n_Ids_term->data (); }
 
 	[[ nodiscard ]] sidinline int getNormalizedVoiceDC ( unsigned int env ) const noexcept { return normalizedVoiceDC[ env ]; }
 

@@ -117,6 +117,10 @@ public:
 
 	void setBasicSubtune ( uint8_t tune ) noexcept override { basicRomBank.setSubtune ( tune ); }
 
+	// What's behind the CPU's accesses in chunks of 4k, nullptr = not plain memory. It can only change with a write to the CPU port
+	[[ nodiscard ]] sidinline const uint8_t* const* getReadMap () const noexcept	{	return cpuReadMap;	}
+	[[ nodiscard ]] sidinline uint8_t* const* getWriteMap () const noexcept			{	return cpuWriteMap;	}
+
 	/**
 	* Access memory as seen by CPU.
 	*

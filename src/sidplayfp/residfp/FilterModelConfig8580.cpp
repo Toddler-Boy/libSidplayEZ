@@ -127,6 +127,8 @@ FilterModelConfig8580::FilterModelConfig8580 () :
 	)
 	, voiceDC ( getNormalizedVoice ( 0.0f ) )
 {
+	std::ranges::fill ( voiceInput.offsets, getVoiceOffset ( getVref () ) );
+
 	for ( auto i = 0; i < 16; ++i )
 	{
 		const auto bits = ( i & 1 ) + ( ( i >> 1 ) & 1 ) + ( ( i >> 2 ) & 1 ) + ( ( i >> 3 ) & 1 );

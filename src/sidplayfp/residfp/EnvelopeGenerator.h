@@ -169,6 +169,57 @@ public:
 	[[ nodiscard ]] sidinline unsigned clockSteady ( unsigned cycles ) noexcept;
 
 	/**
+	* Nothing changes until the next register write
+	*/
+	[[ nodiscard ]] bool isResting () const noexcept	{	return resting;	}
+
+	/**
+	* How many cycles the output stays the same for sure
+	*/
+	[[ nodiscard ]] sidinline unsigned steadyCycles () const noexcept
+	{
+		if ( resting )
+			return ~0u;
+
+		if ( pending )
+			return 0;
+
+		// The lower the envelope, the more rounds of the rate counter it takes for a step
+		if (	exponential_counter + 1 < exponential_counter_period && counter_enabled
+			&& ( state == State::RELEASE || ( state == State::DECAY_SUSTAIN && envelope_counter != sustain ) ) )
+			return stepsLeft + 1 + ( exponential_counter_period - exponential_counter - 1 ) * ( period + 1 );
+
+		return stepsLeft;
+	}
+
+	/**
+	* Clock that many of them, or less
+	*/
+	sidinline void skipSteady ( const unsigned cycles ) noexcept
+	{
+		env3 = envelope_counter;
+
+		if ( resting )
+		{
+			restingCycles += cycles;
+		}
+		else if ( cycles <= stepsLeft )
+		{
+			stepsLeft -= cycles;
+		}
+		else
+		{
+			// A round takes one cycle more than its steps, the first of them only finds the counter at its end
+			const auto	passed = cycles - stepsLeft - 1;
+			const auto	inRound = passed % ( period + 1 );
+
+			exponential_counter += passed / ( period + 1 ) + ( inRound != 0 );
+			stepsLeft = inRound ? period - inRound : 0;
+			resetLfsr = pending = ! inRound;
+		}
+	}
+
+	/**
 	* Get the Envelope Generator digital output.
 	*/
 	[[ nodiscard ]] sidinline uint8_t output () const noexcept { return envelope_counter; }

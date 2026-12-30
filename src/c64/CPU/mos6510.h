@@ -123,6 +123,8 @@ private:
 	template <void ( MOS6510::*Func )()>
 	static void runCycle ( MOS6510& self );
 
+	void runInstructions () noexcept;
+
 	void eventWithoutSteals () noexcept;
 	void eventWithSteals () noexcept;
 	void removeIRQ () noexcept;

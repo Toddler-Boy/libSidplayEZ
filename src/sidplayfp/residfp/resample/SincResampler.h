@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "../../../EZ/config.h"
@@ -63,188 +65,151 @@ class SincResampler final
 {
 private:
 	// Size of the ring buffer, must be a power of 2
-	static const int RINGSIZE = 2048;
-
-	// Table of the fir filter coefficients
-	std::vector<int16_t>	firTable;
-
-	int sampleIndex = 0;
-
-	/// Filter resolution
-	int firRES;
-
-	/// Filter length
-	int firN;
-
-	// Input samples per output sample and the position between two of them, in 1/positionOne
-	static constexpr int	positionBits = 20;
-	static constexpr int	positionOne = 1 << positionBits;
-
-	int cyclesPerSample = 0;
-
-	int sampleOffset = 0;
-
-	int outputValue = 0;
+	static const int RINGSIZE = 1024;
 
 	// The kernels take that many values at once, the unused end of a table row is 0
 	static constexpr int	kernelStep = 16;
 
-	/// Filter length with the unused end
-	int rowLength = 0;
+	/**
+	* What's the same for every resampler with these rates: a row of filter coefficients per
+	* phase. The ratio of the rates gets rounded to a fraction, by 0.03 cents at most, and there's
+	* a phase for each step of its denominator: every output hits one exactly
+	*/
+	struct Fir final
+	{
+		int		taps = 0;
+		int		rowLength = 0;		// the taps with the unused end
+		int		phases = 0;
+		int		fractionBits = 0;	// of the coefficients
+
+		std::vector<int16_t>	rows;	// in the order the outputs take them
+		std::vector<int>		gaps;	// inputs from each output to the next
+	};
+
+	static std::shared_ptr<const Fir> buildFir ( double clockFrequency, double samplingFrequency, double highestAccurateFrequency, bool heldInput );
+
+	std::shared_ptr<const Fir>	fir;
+
+	unsigned	round = 0;
+	int		phase = 0;
+	int		untilOutput = 1;		// inputs up to and including the one with the next output
+	int		sampleIndex = 0;
+	int		outputValue = 0;
 
 	int16_t	sample[ RINGSIZE * 2 + kernelStep ] = {};
 
-	struct Phases
-	{
-		int	first;
-		int	second;
-	};
-
 	/**
-	* Convolution kernels: two table rows at once or only the first, n is a multiple of
-	* kernelStep. All variants are bit-exact against the scalar loop, so the choice of kernel
-	* never changes the audio.
+	* Convolution kernels, n is a multiple of kernelStep. The partial sums fit into 32 bits, all
+	* of them together don't. All variants are bit-exact against the scalar loop, so the choice
+	* of kernel never changes the audio.
 	*/
 	//-----------------------------------------------------------------------------
-	template <bool both>
-	static Phases convolveScalar ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
+	static int64_t convolveScalar ( const int16_t* a, const int16_t* b, const int n ) noexcept
 	{
-		auto	acc1 = 0;
-		auto	acc2 = 0;
+		auto	acc = int64_t ( 0 );
 
 		for ( auto i = 0; i < n; ++i )
-		{
-			acc1 += a1[ i ] * b1[ i ];
-			if constexpr ( both )
-				acc2 += a2[ i ] * b2[ i ];
-		}
+			acc += a[ i ] * b[ i ];
 
-		return { acc1, acc2 };
+		return acc;
 	}
 
 #if SID_X86
-	template <bool both>
-	static Phases convolveSSE4 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
+	static int64_t convolveSSE4 ( const int16_t* a, const int16_t* b, const int n ) noexcept
 	{
+		auto load = [] ( const int16_t* p ) sidinline_lambda { return _mm_loadu_si128 ( (const __m128i*)p ); };
+
 		auto	acc1 = _mm_setzero_si128 ();
 		auto	acc2 = _mm_setzero_si128 ();
 
-		auto load = [] ( const int16_t* p ) sidinline_lambda { return _mm_loadu_si128 ( (const __m128i*)p ); };
-
-		for ( auto i = 0; i < n; i += 8 )
+		for ( auto i = 0; i < n; i += 16 )
 		{
-			acc1 = _mm_add_epi32 ( acc1, _mm_madd_epi16 ( load ( a1 + i ), load ( b1 + i ) ) );
-			if constexpr ( both )
-				acc2 = _mm_add_epi32 ( acc2, _mm_madd_epi16 ( load ( a2 + i ), load ( b2 + i ) ) );
+			acc1 = _mm_add_epi32 ( acc1, _mm_madd_epi16 ( load ( a + i ), load ( b + i ) ) );
+			acc2 = _mm_add_epi32 ( acc2, _mm_madd_epi16 ( load ( a + i + 8 ), load ( b + i + 8 ) ) );
 		}
 
-		const auto	sums = _mm_hadd_epi32 ( _mm_hadd_epi32 ( acc1, acc2 ), _mm_setzero_si128 () );
-
-		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
+		return sum ( acc1, acc2 );
 	}
 
-	template <bool both>
-	SIDR_TARGET_AVX2 static Phases convolveAVX2 ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
+	SIDR_TARGET_AVX2 static int64_t convolveAVX2 ( const int16_t* a, const int16_t* b, const int n ) noexcept
 	{
-		auto	acc1 = _mm256_setzero_si256 ();
-		auto	acc2 = _mm256_setzero_si256 ();
+		auto	acc = _mm256_setzero_si256 ();
+
+		for ( auto i = 0; i < n; i += 16 )
+			acc = _mm256_add_epi32 ( acc, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b + i ) ) ) );
+
+		return sum ( _mm256_castsi256_si128 ( acc ), _mm256_extracti128_si256 ( acc, 1 ) );
+	}
+
+	static sidinline int64_t sum ( const __m128i a, const __m128i b ) noexcept
+	{
+		auto widen = [] ( const __m128i x ) sidinline_lambda { return _mm_add_epi64 ( _mm_cvtepi32_epi64 ( x ), _mm_cvtepi32_epi64 ( _mm_srli_si128 ( x, 8 ) ) ); };
+
+		const auto	pairs = _mm_add_epi64 ( widen ( a ), widen ( b ) );
+
+		return _mm_cvtsi128_si64 ( pairs ) + _mm_extract_epi64 ( pairs, 1 );
+	}
+#elif SID_NEON
+	static int64_t convolveNEON ( const int16_t* a, const int16_t* b, const int n ) noexcept
+	{
+		// Four sums, the CPU can work on them at the same time
+		int32x4_t	acc[ 4 ] = { vdupq_n_s32 ( 0 ), vdupq_n_s32 ( 0 ), vdupq_n_s32 ( 0 ), vdupq_n_s32 ( 0 ) };
 
 		for ( auto i = 0; i < n; i += 16 )
 		{
-			acc1 = _mm256_add_epi32 ( acc1, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a1 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b1 + i ) ) ) );
-			if constexpr ( both )
-				acc2 = _mm256_add_epi32 ( acc2, _mm256_madd_epi16 ( _mm256_loadu_si256 ( (const __m256i*)( a2 + i ) ), _mm256_loadu_si256 ( (const __m256i*)( b2 + i ) ) ) );
+			const auto	a1 = vld1q_s16 ( a + i ), a2 = vld1q_s16 ( a + i + 8 );
+			const auto	b1 = vld1q_s16 ( b + i ), b2 = vld1q_s16 ( b + i + 8 );
+
+			acc[ 0 ] = vmlal_s16 ( acc[ 0 ], vget_low_s16 ( a1 ), vget_low_s16 ( b1 ) );
+			acc[ 1 ] = vmlal_high_s16 ( acc[ 1 ], a1, b1 );
+			acc[ 2 ] = vmlal_s16 ( acc[ 2 ], vget_low_s16 ( a2 ), vget_low_s16 ( b2 ) );
+			acc[ 3 ] = vmlal_high_s16 ( acc[ 3 ], a2, b2 );
 		}
 
-		const auto	pairs = _mm256_hadd_epi32 ( acc1, acc2 );
-		const auto	halves = _mm_add_epi32 ( _mm256_castsi256_si128 ( pairs ), _mm256_extracti128_si256 ( pairs, 1 ) );
-		const auto	sums = _mm_hadd_epi32 ( halves, halves );
-
-		return { _mm_cvtsi128_si32 ( sums ), _mm_extract_epi32 ( sums, 1 ) };
-	}
-#elif SID_NEON
-	template <bool both>
-	static Phases convolveNEON ( const int16_t* a1, const int16_t* b1, const int16_t* a2, const int16_t* b2, const int n ) noexcept
-	{
-		auto	acc1 = vdupq_n_s32 ( 0 );
-		auto	acc2 = vdupq_n_s32 ( 0 );
-
-		auto add = [] ( const int32x4_t acc, const int16_t* a, const int16_t* b ) sidinline_lambda
-		{
-			const auto	x = vld1q_s16 ( a );
-			const auto	y = vld1q_s16 ( b );
-
-			return vmlal_s16 ( vmlal_s16 ( acc, vget_low_s16 ( x ), vget_low_s16 ( y ) ), vget_high_s16 ( x ), vget_high_s16 ( y ) );
-		};
-
-		for ( auto i = 0; i < n; i += 8 )
-		{
-			acc1 = add ( acc1, a1 + i, b1 + i );
-			if constexpr ( both )
-				acc2 = add ( acc2, a2 + i, b2 + i );
-		}
-
-		return { vaddvq_s32 ( acc1 ), vaddvq_s32 ( acc2 ) };
+		return vaddlvq_s32 ( acc[ 0 ] ) + vaddlvq_s32 ( acc[ 1 ] ) + vaddlvq_s32 ( acc[ 2 ] ) + vaddlvq_s32 ( acc[ 3 ] );
 	}
 #endif
 
-	using ConvolveFn = Phases (*) ( const int16_t*, const int16_t*, const int16_t*, const int16_t*, int );
+	using ConvolveFn = int64_t (*) ( const int16_t*, const int16_t*, int );
 
-	template <bool both>
 	static ConvolveFn selectConvolve () noexcept
 	{
 	#if SID_X86
-		return ( libsidplayEZ::simdLevel () >= libsidplayEZ::SIMD_AVX2 ) ? &convolveAVX2<both> : &convolveSSE4<both>;
+		return ( libsidplayEZ::simdLevel () >= libsidplayEZ::SIMD_AVX2 ) ? &convolveAVX2 : &convolveSSE4;
 	#elif SID_NEON
-		return &convolveNEON<both>;
+		return &convolveNEON;
 	#else
-		return &convolveScalar<both>;
+		return &convolveScalar;
 	#endif
 	}
 
-	static inline const ConvolveFn convolve = selectConvolve<true> ();
-	static inline const ConvolveFn convolveFirst = selectConvolve<false> ();
+	static inline const ConvolveFn convolve = selectConvolve ();
 
 	//-----------------------------------------------------------------------------
-	sidinline int fir ( int subcycle ) noexcept
+	// index = the one after the input it comes with
+	sidinline void nextOutput ( const int index ) noexcept
 	{
-		// Find the first of the nearest fir tables close to the phase
-		const auto	position = int64_t ( subcycle ) * firRES;
-		auto		firTableFirst = int ( position >> positionBits );
-		const auto	firTableOffset = int ( position >> ( positionBits - 10 ) ) & 0x3FF;
+		// The most recent samples, plus one extra for the phases in between
+		const auto	start = sample + index - fir->taps + RINGSIZE - 1;
 
-		// Find firN most recent samples, plus one extra in case the FIR wraps
-		const auto	start1 = sample + sampleIndex - firN + RINGSIZE - 1;
-		const auto	row1 = firTable.data () + firTableFirst * rowLength;
+		const auto	bits = fir->fractionBits;
 
-		// Exactly on a table, as always with a whole number of inputs per output
-		if ( ! firTableOffset )
-			return ( convolveFirst ( start1, row1, start1, row1, rowLength ).first + ( 1 << 14 ) ) >> 15;
+		outputValue = int ( ( convolve ( start, fir->rows.data () + phase * fir->rowLength, fir->rowLength ) + ( 1 << ( bits - 1 ) ) ) >> bits );
 
-		// Use next FIR table, wrap around to first FIR table using previous sample
-		const auto	isLast = ++firTableFirst == firRES;
-		const auto	start2 = start1 + ( isLast ? 1 : 0 );
-		const auto	row2 = isLast ? firTable.data () : row1 + rowLength;
+		untilOutput = fir->gaps[ size_t ( phase ) ];
 
-		const auto	sums = convolve ( start1, row1, start2, row2, rowLength );
-		const auto	v1 = ( sums.first + ( 1 << 14 ) ) >> 15;
-		const auto	v2 = ( sums.second + ( 1 << 14 ) ) >> 15;
-
-		// Linear interpolation between the sinc tables yields good approximation for the exact value
-		return v1 + ( firTableOffset * ( v2 - v1 ) >> 10 );
+		if ( ++phase == fir->phases )
+			phase = 0;
 	}
 
 public:
 	/**
-	* Use a clock freqency of 985248Hz for PAL C64, 1022730Hz for NTSC C64.
-	* For resampling, the ratio between the clock frequency
-	* and the sample frequency is limited as follows:
-	*   125*clock_freq/sample_freq < 16384
-	*
-	* E.g. provided a clock frequency of ~ 1MHz, the sample frequency
-	* can not be set lower than ~ 8kHz.
-	* A lower sample frequency would make the resampling code overfill
-	* its 16k sample ring buffer.
+	* The ratio of two rates, rounded to the fraction the resampler really uses: inputs, outputs
+	*/
+	[[ nodiscard ]] static std::pair<int, int> getRatio ( double clockFrequency, double samplingFrequency ) noexcept;
+
+	/**
+	* The clock has to be the faster one of the two rates, by up to a factor of about 14.
 	*
 	* @param clockFrequency System clock frequency at Hz
 	* @param samplingFrequency Desired output sampling rate
@@ -259,75 +224,62 @@ public:
 	*/
 	[[ nodiscard ]] sidinline bool input ( const int input ) noexcept
 	{
-		auto	ready = false;
-
 		sample[ sampleIndex ] = sample[ sampleIndex + RINGSIZE ] = int16_t ( std::clamp<int> ( input, INT16_MIN, INT16_MAX ) );
 		sampleIndex = ( sampleIndex + 1 ) & ( RINGSIZE - 1 );
 
-		if ( sampleOffset < positionOne )
-		{
-			outputValue = fir ( sampleOffset );
-			ready = true;
-			sampleOffset += cyclesPerSample;
-		}
+		if ( --untilOutput )
+			return false;
 
-		sampleOffset -= positionOne;
-
-		return ready;
+		nextOutput ( sampleIndex );
+		return true;
 	}
 
 	/**
-	* The same input several times in a row
+	* Several inputs, less than the ring buffer has room for next to one filter length
 	*
 	* @param newOutput gets called whenever there is a new output sample
 	*/
 	template <typename Fn>
-	sidinline void inputHeld ( const int input, unsigned count, Fn&& newOutput ) noexcept
+	sidinline void inputBlock ( const int* const inputs, const int count, Fn&& newOutput ) noexcept
 	{
-		constexpr auto	blockSize = 8;
-
-		const auto	value = int16_t ( std::clamp<int> ( input, INT16_MIN, INT16_MAX ) );
-
-		while ( count )
+		auto store = [ this ] ( const int* const from, const int index, const int number ) sidinline_lambda
 		{
-			// The inputs up to the next output, or as many as fit into a block
-			const auto	missing = unsigned ( sampleOffset >> positionBits ) + 1;
-			const auto	taken = std::min ( { count, missing, unsigned ( blockSize ) } );
+			for ( auto i = 0; i < number; ++i )
+				sample[ index + i ] = sample[ index + RINGSIZE + i ] = int16_t ( std::clamp<int> ( from[ i ], INT16_MIN, INT16_MAX ) );
+		};
 
-			// Always writes a whole block, what's too much lands on the oldest inputs
-			if ( sampleIndex + blockSize <= RINGSIZE ) [[ likely ]]
-			{
-				std::fill_n ( sample + sampleIndex, blockSize, value );
-				std::fill_n ( sample + sampleIndex + RINGSIZE, blockSize, value );
-			}
-			else
-			{
-				for ( auto i = 0u; i < taken; ++i )
-				{
-					const auto	index = ( sampleIndex + int ( i ) ) & ( RINGSIZE - 1 );
-					sample[ index ] = sample[ index + RINGSIZE ] = value;
-				}
-			}
+		// All of them first, an output doesn't see the ones after it
+		const auto	untilEnd = std::min ( count, RINGSIZE - sampleIndex );
+		store ( inputs, sampleIndex, untilEnd );
+		store ( inputs + untilEnd, 0, count - untilEnd );
 
-			sampleIndex = ( sampleIndex + int ( taken ) ) & ( RINGSIZE - 1 );
-			sampleOffset -= int ( taken ) * positionOne;
-			count -= taken;
+		auto	taken = 0;
 
-			if ( taken == missing )
-			{
-				outputValue = fir ( sampleOffset + positionOne );
-				sampleOffset += cyclesPerSample;
-				newOutput ();
-			}
+		while ( untilOutput <= count - taken )
+		{
+			taken += untilOutput;
+
+			nextOutput ( ( sampleIndex + taken ) & ( RINGSIZE - 1 ) );
+			newOutput ();
 		}
+
+		untilOutput -= count - taken;
+		sampleIndex = ( sampleIndex + count ) & ( RINGSIZE - 1 );
 	}
 
 	[[ nodiscard ]] sidinline int output () const noexcept { return outputValue; }
 
 	/**
-	* @param skippedInputs inputs to take before the first output sample
+	* Inputs up to and including the one with the next output
 	*/
-	void reset ( int skippedInputs = 0 ) noexcept;
+	[[ nodiscard ]] sidinline int inputsToOutput () const noexcept { return untilOutput; }
+
+	/**
+	* After that many inputs it's back at the same phase, with more than one filter length of new samples
+	*/
+	[[ nodiscard ]] unsigned roundInputs () const noexcept	{	return round;	}
+
+	void reset () noexcept;
 };
 
 } // namespace reSIDfp

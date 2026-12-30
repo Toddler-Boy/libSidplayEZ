@@ -28,13 +28,10 @@
 namespace reSIDfp
 {
 /**
-* What the resamplers for the SID and the FM chip share: both leave their first step
-* with one value per stepCycles, so they always return the same number of samples
+* What the SID and the FM chip have in common
 */
-struct ResamplerSteps final
+struct ResamplerOutput final
 {
-	static constexpr unsigned	stepCycles = 8;
-
 	// Set the passband frequency slightly below half sampling frequency
 	//   pass_freq <= 0.9*sample_freq/2
 	//
@@ -80,17 +77,22 @@ template <int scaleFactor>
 class StepResampler final
 {
 public:
-	static constexpr auto	stepCycles = ResamplerSteps::stepCycles;
+	static constexpr unsigned	stepCycles = 8;
 
 	void setup ( double clockFrequency, double samplingFrequency ) noexcept
 	{
-		sinc.setup ( clockFrequency / stepCycles, samplingFrequency, ResamplerSteps::passband ( samplingFrequency ), true );
+		sinc.setup ( clockFrequency / stepCycles, samplingFrequency, ResamplerOutput::passband ( samplingFrequency ), true );
 	}
 
 	/**
 	* Cycles until the grid's next step is complete, the most input () takes at once
 	*/
 	[[ nodiscard ]] sidinline unsigned missingCycles () const noexcept	{	return missing;	}
+
+	/**
+	* With the same level all the time, everything repeats after that many cycles
+	*/
+	[[ nodiscard ]] unsigned roundCycles () const noexcept	{	return sinc.roundInputs () * stepCycles;	}
 
 	/**
 	* @param sample the level during these cycles
@@ -111,7 +113,20 @@ public:
 		return sinc.input ( step );
 	}
 
-	[[ nodiscard ]] sidinline int16_t output () const noexcept	{	return ResamplerSteps::softClip ( ( scaleFactor * sinc.output () ) >> 1 );	}
+	/**
+	* The same for a block of whole steps, when none is unfinished
+	*
+	* @param newOutput gets called whenever there is a new output sample
+	*/
+	template <typename Fn>
+	sidinline void inputSteps ( const int* const samples, const unsigned count, Fn&& newOutput ) noexcept	{	sinc.inputBlock ( samples, int ( count ), newOutput );	}
+
+	/**
+	* Steps up to and including the one with the next output sample
+	*/
+	[[ nodiscard ]] sidinline unsigned stepsToOutput () const noexcept	{	return unsigned ( sinc.inputsToOutput () );	}
+
+	[[ nodiscard ]] sidinline int16_t output () const noexcept	{	return ResamplerOutput::softClip ( ( scaleFactor * sinc.output () ) >> 1 );	}
 
 	void reset () noexcept
 	{
@@ -128,52 +143,5 @@ private:
 	unsigned	missing = stepCycles;
 };
 //-----------------------------------------------------------------------------
-
-/**
-* Resamples a signal with a value for every cycle. The first SINC brings it down to the
-* grid of the StepResampler, for sources an average would leave audible aliases in
-*/
-template <int scaleFactor>
-class TwoPassSincResampler final
-{
-public:
-	void setup ( double clockFrequency, double samplingFrequency ) noexcept
-	{
-		const auto	stepFrequency = clockFrequency / ResamplerSteps::stepCycles;
-		const auto	passband = ResamplerSteps::passband ( samplingFrequency );
-
-		s1.setup ( clockFrequency, stepFrequency, passband );
-		s2.setup ( stepFrequency, samplingFrequency, passband );
-
-		reset ();
-	}
-
-	/**
-	* @param cycles how long the sample lasts
-	* @param newOutput gets called whenever there is a new output sample
-	*/
-	template <typename Fn>
-	sidinline void input ( const int sample, const unsigned cycles, Fn&& newOutput ) noexcept
-	{
-		s1.inputHeld ( sample, cycles, [ & ] () sidinline_lambda
-		{
-			if ( s2.input ( s1.output () ) )
-				newOutput ();
-		} );
-	}
-
-	[[ nodiscard ]] sidinline int16_t output () const noexcept	{	return ResamplerSteps::softClip ( ( scaleFactor * s2.output () ) >> 1 );	}
-
-	void reset () noexcept
-	{
-		// The StepResampler returns its samples with the last cycle of a step, so this one does
-		s1.reset ( ResamplerSteps::stepCycles - 1 );
-		s2.reset ();
-	}
-
-private:
-	SincResampler	s1;
-	SincResampler	s2;
-};
 
 } // namespace reSIDfp
