@@ -25,8 +25,17 @@ first contributed or their code came in:
     Claude (Anthropic) - rewrite for speed and structure, together with
                          Michael Hartmann
 
-The VIC-II, the CIAs and the CPU port are based on VICE, the CIA's serial port
-and interrupts on Denise.
+The CIAs, the CPU port and both VIC-IIs are based on VICE, the CIA's serial port
+and interrupts on Denise. The VIC-II with its picture is VICE's cycle-exact one
+by Hannu Nuotio, Daniel Kahlin, Ettore Perazzoli and Andreas Boose.
+
+The disk drives and the cartridges are based on VICE, too. The drives are by
+Andreas Boose, Ettore Perazzoli, Andre Fachat, Olaf Seibert, Daniel Sladic and
+Kajtar Zsolt, the simulation of their circuits by Istvan Fabian and Benjamin
+Rosseaux, the floppy controller by Kajtar Zsolt. The
+cartridges are by Groepaz, Andreas Boose, ALeX Kazik and Marco van den Heuvel,
+their flash memory by Hannu Nuotio and Marko Makela. EasyFlash's own code for its
+flash memory is by Thomas Giesel.
 
 Credit where credit is due, so if I missed anyone please let me know.
 

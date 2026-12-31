@@ -51,9 +51,9 @@ void Cpu::runCycle ( Cpu& self )
 }
 //-----------------------------------------------------------------------------
 
-Cpu::Cpu ( EventScheduler& scheduler, Mmu& _mmu ) noexcept
+Cpu::Cpu ( EventScheduler& scheduler, CpuMemory& _memory ) noexcept
 	: eventScheduler ( scheduler )
-	, mmu ( _mmu )
+	, bus ( _memory )
 	, noStealEvent ( *this )
 	, stealEvent ( *this )
 	, removeIrqEvent ( *this )
@@ -76,6 +76,7 @@ void Cpu::initialize () noexcept
 
 	rdy = true;
 	isHardwareInterrupt = false;
+	isOverflowPending = false;
 
 	eventScheduler.schedule ( noStealEvent, 0, EVENT_CLOCK_PHI2 );
 }
@@ -86,10 +87,7 @@ void Cpu::reset () noexcept
 	jammed = false;
 
 	initialize ();
-
-	// The CPU port's default
-	cpuWrite ( 0, 0x2F );
-	cpuWrite ( 1, 0x37 );
+	flags.setI ( true );
 
 	setLowByte ( effectiveAddress, cpuRead ( 0xFFFC ) );
 	setHighByte ( effectiveAddress, cpuRead ( 0xFFFD ) );
@@ -172,10 +170,10 @@ void Cpu::triggerNmi () noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Cpu::triggerIrq () noexcept
+void Cpu::triggerIrq ( const int cyclesAgo ) noexcept
 {
 	isIrqAsserted = true;
-	calculateInterruptTriggerCycle ();
+	calculateInterruptTriggerCycle ( cyclesAgo );
 
 	if ( ! rdy && interruptCycle == cycle )
 	{
@@ -202,11 +200,11 @@ void Cpu::removeIrq () noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Cpu::calculateInterruptTriggerCycle () noexcept
+void Cpu::calculateInterruptTriggerCycle ( const int cyclesAgo ) noexcept
 {
 	if ( interruptCycle == noInterrupt )
 		if ( hasInterrupt () )
-			interruptCycle = cycle;
+			interruptCycle = cycle - cyclesAgo;
 }
 //-----------------------------------------------------------------------------
 
@@ -439,6 +437,7 @@ void Cpu::popHighPC () noexcept		{	setHighByte ( effectiveAddress, pop () );			}
 // Bit 4 is the B flag: 0 for interrupts, 1 for BRK and PHP. Bit 5 is always 1
 void Cpu::pushSR () noexcept
 {
+	updateOverflow ( 0 );
 	push ( flags.get () | ( isHardwareInterrupt ? 0x20 : 0x30 ) );
 }
 //-----------------------------------------------------------------------------
@@ -649,14 +648,14 @@ void Cpu::beq () noexcept	{	branch ( flags.getZ () );	}
 void Cpu::bne () noexcept	{	branch ( ! flags.getZ () );	}
 void Cpu::bmi () noexcept	{	branch ( flags.getN () );	}
 void Cpu::bpl () noexcept	{	branch ( ! flags.getN () );	}
-void Cpu::bvc () noexcept	{	branch ( ! flags.getV () );	}
-void Cpu::bvs () noexcept	{	branch ( flags.getV () );	}
+void Cpu::bvc () noexcept	{	updateOverflow ( 1 );	branch ( ! flags.getV () );	}
+void Cpu::bvs () noexcept	{	updateOverflow ( 1 );	branch ( flags.getV () );	}
 
 void Cpu::clc () noexcept	{	flags.setC ( false );					interruptsAndNextOpcode ();	}
 void Cpu::sec () noexcept	{	flags.setC ( true );					interruptsAndNextOpcode ();	}
 void Cpu::cld () noexcept	{	flags.setD ( false );					interruptsAndNextOpcode ();	}
 void Cpu::sed () noexcept	{	flags.setD ( true );					interruptsAndNextOpcode ();	}
-void Cpu::clv () noexcept	{	flags.setV ( false );					interruptsAndNextOpcode ();	}
+void Cpu::clv () noexcept	{	updateOverflow ( 0 );	flags.setV ( false );	interruptsAndNextOpcode ();	}
 //-----------------------------------------------------------------------------
 
 void Cpu::cli () noexcept

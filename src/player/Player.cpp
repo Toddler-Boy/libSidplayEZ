@@ -179,6 +179,10 @@ tune::Error Player::start ()
 
 	machine.resetCpu ();
 
+	// The Kernal would do that, but the driver starts without it
+	memory.cpuWrite ( 0, 0x2F );
+	memory.cpuWrite ( 1, 0x37 );
+
 	// Until the init routine is done
 	if ( const auto handshake = driver.getHandshakeAddress (); memory.readRam ( handshake ) == 0 )
 	{

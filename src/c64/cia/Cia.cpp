@@ -25,15 +25,13 @@
 #include "Cia.h"
 
 #include "../../Endian.h"
-#include "../Machine.h"
 
 namespace libUltra64::c64
 {
 
-Cia::Cia ( Machine& _machine, EventScheduler& scheduler, const bool _isFirst ) noexcept
-	: machine ( _machine )
-	, eventScheduler ( scheduler )
-	, isFirst ( _isFirst )
+Cia::Cia ( EventScheduler& scheduler, Connection& _connection ) noexcept
+	: eventScheduler ( scheduler )
+	, connection ( _connection )
 	, timerA ( scheduler, *this, Timer::Name::a )
 	, timerB ( scheduler, *this, Timer::Name::b )
 	, interruptSource ( scheduler, *this )
@@ -100,26 +98,6 @@ uint8_t Cia::getPortB () const noexcept
 }
 //-----------------------------------------------------------------------------
 
-Controls::Ports Cia::readControls () const noexcept
-{
-	return machine.getControls ().apply ( { getPortA (), getPortB () } );
-}
-//-----------------------------------------------------------------------------
-
-void Cia::controlsChanged () noexcept
-{
-	hasControls = machine.getControls ().areUsed ();
-	updateLightpen ();
-}
-//-----------------------------------------------------------------------------
-
-// It's connected to bit 4 of port B, the fire button of joystick 1
-void Cia::updateLightpen () noexcept
-{
-	machine.setLightpen ( ( ( hasControls ? readControls ().b : getPortB () ) & 0x10 ) != 0 );
-}
-//-----------------------------------------------------------------------------
-
 uint8_t Cia::read ( const uint8_t reg ) noexcept
 {
 	for ( auto timer : { &timerA, &timerB } )
@@ -130,8 +108,8 @@ uint8_t Cia::read ( const uint8_t reg ) noexcept
 
 	switch ( reg )
 	{
-		case PRA:		return hasControls ? readControls ().a : getPortA ();
-		case PRB:		return hasControls ? readControls ().b : getPortB ();
+		case PRA:		return connection.readPorts ( getOutputs () ).a;
+		case PRB:		return connection.readPorts ( getOutputs () ).b;
 		case TAL:		return lowByte ( timerA.getValue () );
 		case TAH:		return highByte ( timerA.getValue () );
 		case TBL:		return lowByte ( timerB.getValue () );
@@ -166,18 +144,12 @@ void Cia::write ( const uint8_t reg, const uint8_t value ) noexcept
 	{
 		case PRA:
 		case DDRA:
-			// The two lines for the video chip's memory are inverted. Port A only gets through to the light pen
-			// with a pressed key
-			if ( ! isFirst )
-				machine.setVideoBank ( uint16_t ( ( ~getPortA () & 3 ) << 14 ) );
-			else if ( hasControls )
-				updateLightpen ();
+			connection.writePortA ( getOutputs (), reg == DDRA );
 			break;
 
 		case PRB:
 		case DDRB:
-			if ( isFirst )
-				updateLightpen ();
+			connection.writePortB ( getOutputs () );
 			break;
 
 		case TAL:		timerA.latchLow ( value );		break;
@@ -221,10 +193,7 @@ void Cia::write ( const uint8_t reg, const uint8_t value ) noexcept
 
 void Cia::interrupt ( const bool state ) noexcept
 {
-	if ( isFirst )
-		machine.setIrq ( state );
-	else if ( state )
-		machine.triggerNmi ();
+	connection.setIrq ( state );
 }
 //-----------------------------------------------------------------------------
 

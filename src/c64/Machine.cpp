@@ -51,9 +51,7 @@ static constexpr ModelData	models[] =
 //-----------------------------------------------------------------------------
 
 Machine::Machine () noexcept
-	: cia1 ( *this, eventScheduler, true )
-	, cia2 ( *this, eventScheduler, false )
-	, mmu ( eventScheduler, ioArea )
+	: mmu ( eventScheduler, ioArea )
 	, openBus ( mmu )
 	, cpu ( eventScheduler, mmu )
 {
@@ -75,6 +73,9 @@ void Machine::setModel ( const Model model ) noexcept
 	const auto	powerLineCycles = unsigned ( clockFrequency / data.powerLine );
 	cia1.setPowerLineCycles ( powerLineCycles );
 	cia2.setPowerLineCycles ( powerLineCycles );
+
+	if ( serialDevice )
+		serialDevice->setClockFrequency ( clockFrequency );
 }
 //-----------------------------------------------------------------------------
 
@@ -105,13 +106,15 @@ void Machine::connectBanks () noexcept
 	connect ( 0x8, 0xB, colorRam );
 	connect ( 0xC, 0xC, cia1 );
 	connect ( 0xD, 0xD, cia2 );
-	connect ( 0xE, 0xF, openBus );
+	connect ( 0xE, 0xF, cartridge ? static_cast<Bank&> ( *cartridge ) : openBus );
 }
 //-----------------------------------------------------------------------------
 
 void Machine::setVideoChip ( VideoChip& chip ) noexcept
 {
 	videoChip = &chip;
+	mmu.setVideoChip ( chip );
+	colorRam.setVideoChip ( chip );
 	videoChip->setModel ( videoModel );
 
 	for ( auto page = 0x0; page <= 0x3; ++page )
@@ -163,6 +166,48 @@ void Machine::removeSoundChips () noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Machine::setCartridge ( Cartridge* const newCartridge ) noexcept
+{
+	cartridge = newCartridge;
+	mmu.setCartridge ( cartridge );
+
+	for ( const auto page : { 0xE, 0xF } )
+		ioArea.setBank ( page, cartridge ? static_cast<Bank*> ( cartridge ) : &openBus );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setSerialDevice ( SerialDevice* const device ) noexcept
+{
+	serialDevice = device;
+
+	if ( serialDevice )
+		serialDevice->setClockFrequency ( clockFrequency );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::writeSerialPort ( const uint8_t pins ) noexcept
+{
+	if ( ! serialDevice )
+		return;
+
+	// The device sees it in the next cycle
+	const auto	time = eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) + 1;
+
+	serialDevice->setLines ( time, { .attention = ( pins & 0x08 ) == 0, .clock = ( pins & 0x10 ) == 0, .data = ( pins & 0x20 ) == 0 } );
+}
+//-----------------------------------------------------------------------------
+
+uint8_t Machine::readSerialPort ( const uint8_t pins ) noexcept
+{
+	if ( ! serialDevice )
+		return pins;
+
+	const auto	lines = serialDevice->getLines ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) );
+
+	return uint8_t ( pins & ~( ( lines.clock ? 0 : 0x40 ) | ( lines.data ? 0 : 0x80 ) ) );
+}
+//-----------------------------------------------------------------------------
+
 void Machine::reset () noexcept
 {
 	eventScheduler.reset ();
@@ -179,6 +224,16 @@ void Machine::reset () noexcept
 	if ( soundExpander )
 		soundExpander->reset ();
 
+	if ( cartridge )
+		cartridge->reset ();
+
+	// The CIA's port pulls all lines down until the Kernal has set it up
+	if ( serialDevice )
+	{
+		serialDevice->reset ();
+		writeSerialPort ( 0xFF );
+	}
+
 	numIrqs = 0;
 	isBusAvailable = true;
 
@@ -187,17 +242,68 @@ void Machine::reset () noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Machine::run ( const unsigned cycles ) noexcept
+{
+	eventScheduler.run ( cycles );
+	videoChip->catchUp ();
+
+	if ( serialDevice )
+		serialDevice->runUntil ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) );
+}
+//-----------------------------------------------------------------------------
+
+Cia::Connection::Ports Machine::ControlsConnection::readPorts ( const Ports outputs ) noexcept
+{
+	if ( ! machine.controls.areUsed () )
+		return outputs;
+
+	const auto	ports = machine.controls.apply ( { outputs.a, outputs.b } );
+
+	return { ports.a, ports.b };
+}
+//-----------------------------------------------------------------------------
+
+// It only gets through to port B with a pressed key
+void Machine::ControlsConnection::writePortA ( const Ports outputs, bool ) noexcept
+{
+	if ( machine.controls.areUsed () )
+		updateLightpen ( outputs );
+}
+//-----------------------------------------------------------------------------
+
+// The light pen is connected to the fire button of joystick 1
+void Machine::ControlsConnection::updateLightpen ( const Ports outputs ) noexcept
+{
+	machine.setLightpen ( ( readPorts ( outputs ).b & 0x10 ) != 0 );
+}
+//-----------------------------------------------------------------------------
+
+// The two lines for the video chip's memory are inverted
+void Machine::SystemConnection::writePortA ( const Ports outputs, const bool isByDirection ) noexcept
+{
+	machine.setVideoBank ( uint16_t ( ( ~outputs.a & 3 ) << 14 ), isByDirection );
+	machine.writeSerialPort ( outputs.a );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::SystemConnection::setIrq ( const bool isActive ) noexcept
+{
+	if ( isActive )
+		machine.triggerNmi ();
+}
+//-----------------------------------------------------------------------------
+
 void Machine::setKey ( const Key key, const bool isPressed ) noexcept
 {
 	controls.setKey ( key, isPressed );
-	cia1.controlsChanged ();
+	controlsConnection.updateLightpen ( cia1.getOutputs () );
 }
 //-----------------------------------------------------------------------------
 
 void Machine::setJoystick ( const int port, const uint8_t pressed ) noexcept
 {
 	controls.setJoystick ( port, pressed );
-	cia1.controlsChanged ();
+	controlsConnection.updateLightpen ( cia1.getOutputs () );
 }
 //-----------------------------------------------------------------------------
 

@@ -58,8 +58,11 @@ public:
 	// Call it when the tune's init routine is done
 	virtual void startDeclick () noexcept = 0;
 
-	// Up to the present moment, or the last whole step of the filter before it
+	// Up to the present moment, or the last whole step of the filter before it. When nobody calls it or writes to
+	// the chip for longer than maxCyclesBetweenClocks, there are no samples for that time
 	virtual void clock () noexcept = 0;
+
+	static constexpr auto	maxCyclesBetweenClocks = 4000u;
 
 	[[ nodiscard ]] virtual float getEnvelope ( int voice ) const noexcept = 0;
 

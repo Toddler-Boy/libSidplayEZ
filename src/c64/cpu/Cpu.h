@@ -27,14 +27,14 @@
 
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
-#include "../Mmu.h"
+#include "CpuMemory.h"
 #include "Flags.h"
 
 namespace libUltra64::c64
 {
 
 /**
-* The 6510. Every cycle of an instruction is a function of its own, they're chained in a table. As long
+* The 6510, and the 6502 in a disk drive. Every cycle of an instruction is a function of its own, they're chained in a table. As long
 * as nothing can interrupt them, runInstructions () does whole instructions instead
 */
 class Cpu final
@@ -43,7 +43,7 @@ public:
 	// The I flag's bit in the status register
 	static constexpr int	interruptFlagBit = 2;
 
-	Cpu ( EventScheduler& scheduler, Mmu& mmu ) noexcept;
+	Cpu ( EventScheduler& scheduler, CpuMemory& memory ) noexcept;
 
 	void reset () noexcept;
 
@@ -51,11 +51,24 @@ public:
 	void setRdy ( bool newRdy ) noexcept;
 
 	void triggerNmi () noexcept;
-	void triggerIrq () noexcept;
+
+	/**
+	* @param cyclesAgo when it really happened
+	*/
+	void triggerIrq ( int cyclesAgo = 0 ) noexcept;
 	void clearIrq () noexcept;
+
+	/**
+	* The 6502's SO pin, it sets the V flag
+	*
+	* @param time in cycles, not later than the next one
+	*/
+	void triggerOverflow ( const event_clock_t time ) noexcept	{	isOverflowPending = true;	overflowTime = time;	}
 
 	// An illegal opcode has halted the CPU, only a reset gets it going again
 	[[ nodiscard ]] sidinline bool isJammed () const noexcept	{	return jammed;	}
+
+	[[ nodiscard ]] uint16_t getProgramCounter () const noexcept	{	return programCounter;	}
 
 private:
 	struct TableEntry
@@ -75,7 +88,7 @@ private:
 	static constexpr uint8_t	stackPage = 0x01;
 
 	EventScheduler&	eventScheduler;
-	Mmu&			mmu;
+	CpuMemory&		bus;
 
 	// The next cycle's entry in the table
 	int		cycle;
@@ -99,6 +112,10 @@ private:
 	bool	jammed = false;
 
 	Flags	flags;
+
+	// The SO pin was active and the V flag doesn't know it yet
+	bool			isOverflowPending = false;
+	event_clock_t	overflowTime = 0;
 
 	uint16_t	programCounter;
 	uint16_t	effectiveAddress = 0;
@@ -135,13 +152,25 @@ private:
 
 	void runInstructions () noexcept;
 
-	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return mmu.cpuRead ( address );		}
-	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	mmu.cpuWrite ( address, value );	}
+	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return bus.cpuRead ( address );		}
+	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	bus.cpuWrite ( address, value );	}
 
 	// Interrupts
 	[[ nodiscard ]] sidinline bool hasInterrupt () const noexcept	{	return isNmiPending || ( isIrqAsserted && ! flags.getI () );	}
 
-	sidinline void calculateInterruptTriggerCycle () noexcept;
+	sidinline void calculateInterruptTriggerCycle ( int cyclesAgo = 0 ) noexcept;
+
+	/**
+	* @param minAge in cycles, branches decide a bit before they end
+	*/
+	sidinline void updateOverflow ( const int minAge ) noexcept
+	{
+		if ( isOverflowPending && eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) >= overflowTime + minAge ) [[ unlikely ]]
+		{
+			isOverflowPending = false;
+			flags.setV ( true );
+		}
+	}
 	sidinline void interruptsAndNextOpcode () noexcept;
 	sidinline void fetchNextOpcode () noexcept;
 	sidinline void fetchLowVector () noexcept;

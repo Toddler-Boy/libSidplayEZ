@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "../c64/Machine.h"
-#include "../c64/vic/Vic.h"
+#include "../c64/vic/FastVic.h"
 #include "../fm/SoundExpander.h"
 #include "../Mixer.h"
 #include "../sid/Chip.h"
@@ -129,7 +129,7 @@ public:
 private:
 	TuneResolver	resolver;
 	c64::Machine	machine;
-	c64::Vic		vic;
+	c64::FastVic	vic;
 	Mixer			mixer;
 
 	std::vector<std::unique_ptr<sid::Chip>>	chips;

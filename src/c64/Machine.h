@@ -33,6 +33,7 @@
 #include "Controls.h"
 #include "IoArea.h"
 #include "Mmu.h"
+#include "SerialDevice.h"
 #include "VideoChip.h"
 
 namespace libUltra64::sid { class Chip; }
@@ -70,14 +71,21 @@ public:
 	void setSoundExpander ( fm::SoundExpander& expander ) noexcept;
 	void removeSoundChips () noexcept;
 
+	// nullptr = pulls it out. Only while the machine is off, and before the sound chips are in
+	void setCartridge ( Cartridge* cartridge ) noexcept;
+
+	// The disk drive, nullptr = nothing is connected. Only while the machine is off
+	void setSerialDevice ( SerialDevice* device ) noexcept;
+
 	// All but the CPU, that one starts with resetCpu ()
 	void reset () noexcept;
 	void resetCpu () noexcept											{	cpu.reset ();	}
 
-	sidinline void run ( const unsigned cycles ) noexcept				{	eventScheduler.run ( cycles );	}
+	void run ( unsigned cycles ) noexcept;
 
 	[[ nodiscard ]] EventScheduler& getScheduler () noexcept			{	return eventScheduler;	}
 	[[ nodiscard ]] Mmu& getMemory () noexcept							{	return mmu;				}
+	[[ nodiscard ]] const Mmu& getMemory () const noexcept				{	return mmu;				}
 	[[ nodiscard ]] Bank& getOpenBus () noexcept						{	return openBus;			}
 
 	[[ nodiscard ]] double getClockFrequency () const noexcept			{	return clockFrequency;	}
@@ -103,15 +111,60 @@ public:
 	void triggerNmi () noexcept											{	cpu.triggerNmi ();	}
 	void setBusAvailable ( bool state ) noexcept;
 	void setLightpen ( bool isHigh ) noexcept;
-	void setVideoBank ( uint16_t address ) noexcept						{	videoChip->setMemoryBank ( address );	}
+	void setVideoBank ( uint16_t address, bool isByDirection ) noexcept	{	videoChip->setMemoryBank ( address, isByDirection );	}
+
+	// Port A of the second CIA: 1 in bits 3 to 5 pulls down attention, clock and data. The last two come back in bits 6 and 7
+	void writeSerialPort ( uint8_t pins ) noexcept;
+	[[ nodiscard ]] uint8_t readSerialPort ( uint8_t pins ) noexcept;
 
 	[[ nodiscard ]] const Controls& getControls () const noexcept		{	return controls;	}
+	[[ nodiscard ]] const ColorRam& getColorRam () const noexcept		{	return colorRam;	}
+
+	[[ nodiscard ]] uint16_t getProgramCounter () const noexcept		{	return cpu.getProgramCounter ();	}
+
+	// The byte the CPU wants to read next, but always from the RAM
+	[[ nodiscard ]] uint8_t getNextOpcode () const noexcept				{	return mmu.readRam ( cpu.getProgramCounter () );	}
 
 private:
+	// The first CIA has the keyboard and the joysticks and makes IRQs. Its port B is also the light pen
+	class ControlsConnection final : public Cia::Connection
+	{
+	public:
+		explicit ControlsConnection ( Machine& _machine ) noexcept : machine ( _machine )	{}
+
+		[[ nodiscard ]] Ports readPorts ( Ports outputs ) noexcept override;
+		void writePortA ( Ports outputs, bool isByDirection ) noexcept override;
+		void writePortB ( const Ports outputs ) noexcept override		{	updateLightpen ( outputs );	}
+		void setIrq ( const bool isActive ) noexcept override			{	machine.setIrq ( isActive );	}
+
+		void updateLightpen ( Ports outputs ) noexcept;
+
+	private:
+		Machine&	machine;
+	};
+
+	// The second one selects the memory for the video chip, has the serial bus and makes NMIs
+	class SystemConnection final : public Cia::Connection
+	{
+	public:
+		explicit SystemConnection ( Machine& _machine ) noexcept : machine ( _machine )	{}
+
+		[[ nodiscard ]] Ports readPorts ( const Ports outputs ) noexcept override	{	return { machine.readSerialPort ( outputs.a ), outputs.b };	}
+		void writePortA ( Ports outputs, bool isByDirection ) noexcept override;
+		void writePortB ( Ports ) noexcept override						{}
+		void setIrq ( bool isActive ) noexcept override;
+
+	private:
+		Machine&	machine;
+	};
+
 	EventScheduler	eventScheduler;
 
-	Cia		cia1;
-	Cia		cia2;
+	ControlsConnection	controlsConnection { *this };
+	SystemConnection	systemConnection { *this };
+
+	Cia		cia1 { eventScheduler, controlsConnection };
+	Cia		cia2 { eventScheduler, systemConnection };
 
 	IoArea		ioArea;
 	Mmu			mmu;
@@ -126,6 +179,8 @@ private:
 	std::vector<sid::Chip*>	sids;
 	std::array<std::unique_ptr<SidPage>, 16>	sidPages;
 	fm::SoundExpander*	soundExpander = nullptr;
+	Cartridge*			cartridge = nullptr;
+	SerialDevice*		serialDevice = nullptr;
 
 	double	clockFrequency;
 

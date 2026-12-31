@@ -37,6 +37,12 @@ enum class Key : uint8_t
 	pound = 0x60,	asterisk,		semicolon,		home,		rightShift,		equals,		arrowUp,	slash,
 	digit1 = 0x70,	arrowLeft,		control,		digit2,		space,			commodore,	q,			runStop,
 };
+
+// These change what the others do
+[[ nodiscard ]] constexpr bool isModifier ( const Key key ) noexcept
+{
+	return key == Key::leftShift || key == Key::rightShift || key == Key::control || key == Key::commodore;
+}
 //-----------------------------------------------------------------------------
 
 // The keyboard and the joysticks, all on the ports of CIA 1

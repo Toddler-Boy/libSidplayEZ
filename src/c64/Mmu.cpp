@@ -22,6 +22,9 @@
 
 #include "Mmu.h"
 
+#include <bit>
+#include <utility>
+
 #include "IoArea.h"
 
 namespace libUltra64::c64
@@ -31,8 +34,12 @@ Mmu::Mmu ( EventScheduler& scheduler, IoArea& io ) noexcept
 	: eventScheduler ( scheduler )
 	, ioArea ( io )
 {
-	for ( auto i = size_t ( 0 ); i < readMap.size (); ++i )
-		readMap[ i ] = writeMap[ i ] = &ram[ i << 12 ];
+	mapChunks ( 0, unsigned ( ram.size () ), ram.data () );
+
+	updateVideoMap ();
+
+	for ( auto page = size_t ( 0 ); page < writeMap.size (); ++page )
+		updateWriteMap ( page );
 }
 //-----------------------------------------------------------------------------
 
@@ -50,22 +57,56 @@ void Mmu::reset () noexcept
 }
 //-----------------------------------------------------------------------------
 
-uint8_t Mmu::readChip ( const uint16_t address ) noexcept
+uint8_t Mmu::readOther ( const uint16_t address ) noexcept
 {
 	switch ( address )
 	{
 		case 0:		return cpuPort.readDirection ();
 		case 1:		return cpuPort.readData ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) );
-		default:	return ioArea.peek ( address );
+		default:	break;
+	}
+
+	if ( address >> 12 == 0xD )
+		return ioArea.peek ( address );
+
+	return cartridge && ( isLowRom ( address ) || isHighRom ( address ) ) ? cartridge->readRom ( address ) : getLastReadByte ();
+}
+//-----------------------------------------------------------------------------
+
+bool Mmu::isHighRom ( const size_t address ) const noexcept
+{
+	switch ( slot.mode )
+	{
+		case Cartridge::Mode::rom16k:	return address >> 13 == 5;
+		case Cartridge::Mode::ultimax:	return address >> 13 == 7;
+		default:						return false;
 	}
 }
 //-----------------------------------------------------------------------------
 
-void Mmu::writeChip ( const uint16_t address, const uint8_t value ) noexcept
+void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 {
-	if ( ! isCpuPort ( address ) )
+	if ( isIoVisible () && address >> 12 == 0xD )
 	{
 		ioArea.poke ( address, value );
+		return;
+	}
+
+	if ( ! isPort ( address ) )
+	{
+		const auto	isRam = ! isUltimax () || address < 0x1000;
+
+		if ( isRam ? slot.wantsWrites && isLowRom ( address ) : isLowRom ( address ) || isHighRom ( address ) )
+			cartridge->writeRom ( address, value );
+
+		if ( ! isRam )
+			return;
+
+		if ( ram[ address ] != value )
+		{
+			videoChip->beforeWrite ( address, value );
+			ram[ address ] = value;
+		}
 		return;
 	}
 
@@ -83,6 +124,13 @@ void Mmu::writeChip ( const uint16_t address, const uint8_t value ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Mmu::mapChunks ( const unsigned start, const unsigned size, const uint8_t* const source ) noexcept
+{
+	for ( auto offset = 0u; offset < size; offset += chunkSize )
+		readMap[ ( start + offset ) >> chunkBits ] = source ? source + offset : nullptr;
+}
+//-----------------------------------------------------------------------------
+
 void Mmu::updateMaps () noexcept
 {
 	const auto	lines = cpuPort.getMemoryLines ();
@@ -90,22 +138,114 @@ void Mmu::updateMaps () noexcept
 	const auto	hiram = ( lines & 2 ) != 0;
 	const auto	charen = ( lines & 4 ) != 0;
 
-	auto map = [ this ] ( const uint16_t address, const uint8_t* const rom )	{	readMap[ address >> 12 ] = rom ? rom : &ram[ address ];	};
+	const auto	is16k = slot.mode == Cartridge::Mode::rom16k;
+	const auto	hasLowRom = is16k || slot.mode == Cartridge::Mode::rom8k;
 
-	for ( const auto address : { uint16_t ( 0xA000 ), uint16_t ( 0xB000 ) } )
-		map ( address, loram && hiram ? basic.at ( address ) : nullptr );
+	const auto	wasIoVisible = isIoVisible ();
 
-	for ( const auto address : { uint16_t ( 0xE000 ), uint16_t ( 0xF000 ) } )
-		map ( address, hiram ? kernal.at ( address ) : nullptr );
+	const auto	low = slot.isLowPlain ? slot.low : nullptr;
+	const auto	high = slot.isHighPlain ? slot.high : nullptr;
 
-	if ( charen && ( loram || hiram ) )
+	if ( isUltimax () )
 	{
-		readMap[ 0xD ] = writeMap[ 0xD ] = nullptr;
+		mapChunks ( 0x1000, 0xF000, nullptr );
+		mapChunks ( 0x8000, 0x2000, low );
+		mapChunks ( 0xE000, 0x2000, high );
 	}
 	else
 	{
-		map ( 0xD000, loram || hiram ? characters.at ( 0xD000 ) : nullptr );
-		writeMap[ 0xD ] = &ram[ 0xD000 ];
+		// Only a cartridge changes these
+		if ( hasSlotChanged )
+			mapChunks ( 0x1000, 0xC000, &ram[ 0x1000 ] );
+
+		mapChunks ( 0x8000, 0x2000, hasLowRom && loram && hiram ? low : &ram[ 0x8000 ] );
+		mapChunks ( 0xA000, 0x2000, is16k && hiram ? high : loram && hiram ? basic.at ( 0xA000 ) : &ram[ 0xA000 ] );
+		mapChunks ( 0xE000, 0x2000, hiram ? kernal.at ( 0xE000 ) : &ram[ 0xE000 ] );
+
+		if ( charen && ( loram || hiram ) )
+			mapChunks ( 0xD000, 0x1000, nullptr );
+		else
+			mapChunks ( 0xD000, 0x1000, hiram || ( loram && ! is16k ) ? characters.at ( 0xD000 ) : &ram[ 0xD000 ] );
+	}
+
+	hasSlotChanged = false;
+
+	if ( isIoVisible () != wasIoVisible )
+		for ( auto page = size_t ( 0xD0 ); page < 0xE0; ++page )
+			updateWriteMap ( page );
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::updateWriteMap ( const size_t page ) noexcept
+{
+	const auto	isIo = isIoVisible () && page >> 4 == 0xD;
+	const auto	isCartridge = isUltimax () ? page >= 0x10 : slot.wantsWrites && isLowRom ( page << 8 );
+
+	writeMap[ page ] = isIo || isCartridge || isWatched ( page ) ? nullptr : &ram[ page << 8 ];
+}
+//-----------------------------------------------------------------------------
+
+// The character ROM is in the first and the third bank. In Ultimax mode every bank ends with the cartridge
+void Mmu::updateVideoMap () noexcept
+{
+	for ( auto i = size_t ( 0 ); i < videoMap.size (); ++i )
+		videoMap[ i ] = &ram[ i << 12 ];
+
+	if ( isUltimaxVideo () )
+	{
+		if ( slot.high )
+			for ( auto i = size_t ( 0x3 ); i < videoMap.size (); i += 4 )
+				videoMap[ i ] = slot.high + 0x1000;
+	}
+	else
+	{
+		videoMap[ 0x1 ] = videoMap[ 0x9 ] = characters.at ( 0 );
+	}
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::setCartridge ( Cartridge* const newCartridge ) noexcept
+{
+	cartridge = newCartridge;
+	mapCartridge ( {} );
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::mapCartridge ( const Cartridge::Mapping& mapping ) noexcept
+{
+	const auto	wasUltimax = isUltimax ();
+	const auto	wasUltimaxVideo = isUltimaxVideo ();
+	const auto	hadWrites = slot.wantsWrites;
+
+	const auto	isUltimaxVideoNext = mapping.mode == Cartridge::Mode::ultimax && ! mapping.isHiddenFromVideo;
+
+	if ( videoChip && ( wasUltimaxVideo || isUltimaxVideoNext ) )
+		videoChip->catchUp ();
+
+	slot = mapping;
+	hasSlotChanged = true;
+	updateMaps ();
+
+	if ( isUltimax () != wasUltimax || slot.wantsWrites != hadWrites )
+		for ( auto page = size_t ( 0x10 ); page < writeMap.size (); ++page )
+			updateWriteMap ( page );
+
+	if ( wasUltimaxVideo || isUltimaxVideo () )
+		updateVideoMap ();
+
+	if ( videoChip && wasUltimaxVideo != isUltimaxVideo () )
+		videoChip->memoryChanged ();
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::setWatchedPages ( const PageSet& pages ) noexcept
+{
+	for ( auto i = size_t ( 0 ); i < pages.size (); ++i )
+	{
+		auto	changed = std::exchange ( watchedPages[ i ], pages[ i ] ) ^ pages[ i ];
+
+		for ( ; changed; changed &= changed - 1 )
+			updateWriteMap ( i << 6 | size_t ( std::countr_zero ( changed ) ) );
 	}
 }
 //-----------------------------------------------------------------------------

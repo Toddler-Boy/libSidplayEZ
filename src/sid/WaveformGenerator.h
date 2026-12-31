@@ -875,7 +875,10 @@ private:
 					return false;
 			}
 
-			return oldWaveform != 0xC && newWaveform != 0xC;
+			if ( oldWaveform == 0xC )
+				return ! is6581 && ( newWaveform == 0x9 || newWaveform == 0xE );
+
+			return newWaveform != 0xC;
 		};
 
 		if ( isWritingBack () )

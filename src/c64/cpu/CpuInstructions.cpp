@@ -34,16 +34,26 @@ namespace libUltra64::c64
 void Cpu::runInstructions () noexcept
 {
 	constexpr auto	longestInstruction = 7;
+	constexpr auto	chunkBits = CpuMemory::chunkBits;
+	constexpr auto	chunkMask = unsigned ( CpuMemory::chunkMask );
 
 	const auto	freeCycles = eventScheduler.freeCycles ();
 
 	if ( freeCycles < longestInstruction )
 		return;
 
-	const auto	readMap = mmu.getReadMap ();
-	const auto	writeMap = mmu.getWriteMap ();
+	const auto	readMap = bus.getReadMap ();
+	const auto	writeMap = bus.getWriteMap ();
 	const auto	ram = writeMap[ 0 ];
-	const auto	stack = ram + ( stackPage << 8 );
+	const auto	stack = writeMap[ stackPage ];
+
+	if ( ! ram || ! stack )
+		return;
+
+	updateOverflow ( 0 );
+
+	if ( isOverflowPending )
+		return;
 
 	auto	cyclesLeft = freeCycles;
 
@@ -64,11 +74,11 @@ void Cpu::runInstructions () noexcept
 
 	while ( cyclesLeft >= longestInstruction )
 	{
-		// Up to two operand bytes and the next opcode have to be in the same 4k chunk
-		const auto	code = readMap[ pc >> 12 ];
-		const auto	offset = pc & 0xFFF;
+		// Up to two operand bytes and the next opcode have to be in the same chunk
+		const auto	code = readMap[ pc >> chunkBits ];
+		const auto	offset = pc & chunkMask;
 
-		if ( ! code || offset > 0xFFD || pc < 2 ) [[ unlikely ]]
+		if ( ! code || offset > chunkMask - 2 || pc < 2 ) [[ unlikely ]]
 			break;
 
 		const auto	op1 = unsigned ( code[ offset ] );
@@ -121,7 +131,7 @@ void Cpu::runInstructions () noexcept
 			if ( isFixed || first != address )
 			{
 				++cycles;
-				return readMap[ first >> 12 ] && ! isPort ( first );
+				return readMap[ first >> chunkBits ] && ! isPort ( first );
 			}
 			return true;
 		};
@@ -156,23 +166,23 @@ void Cpu::runInstructions () noexcept
 
 		auto load = [ & ] () sidinline_lambda
 		{
-			const auto	memory = readMap[ address >> 12 ];
+			const auto	memory = readMap[ address >> chunkBits ];
 
 			if ( ! memory || isPort ( address ) )
 				return false;
 
-			v = memory[ address & 0xFFF ];
+			v = memory[ address & chunkMask ];
 			return true;
 		};
 
 		auto store = [ & ] ( const unsigned value ) sidinline_lambda
 		{
-			const auto	memory = writeMap[ address >> 12 ];
+			const auto	memory = writeMap[ address >> 8 ];
 
 			if ( ! memory || isPort ( address ) )
 				return false;
 
-			memory[ address & 0xFFF ] = uint8_t ( value );
+			memory[ address & 0xFF ] = uint8_t ( value );
 			return true;
 		};
 
@@ -180,7 +190,7 @@ void Cpu::runInstructions () noexcept
 		auto modify = [ & ] ( auto&& operation ) sidinline_lambda
 		{
 			cycles += 2;
-			return writeMap[ address >> 12 ] && load () && store ( operation ( v ) );
+			return writeMap[ address >> 8 ] && load () && store ( operation ( v ) );
 		};
 
 		auto nz = [ & ] ( const unsigned value ) sidinline_lambda
@@ -225,12 +235,12 @@ void Cpu::runInstructions () noexcept
 
 		auto jump = [ & ] ( const unsigned target ) sidinline_lambda
 		{
-			const auto	memory = readMap[ target >> 12 ];
+			const auto	memory = readMap[ target >> chunkBits ];
 
 			if ( ! memory || isPort ( target ) )
 				return false;
 
-			opcode = memory[ target & 0xFFF ];
+			opcode = memory[ target & chunkMask ];
 			pc = ( target + 1 ) & 0xFFFF;
 			return true;
 		};
@@ -446,9 +456,9 @@ void Cpu::runInstructions () noexcept
 			{
 				const auto	low = op1 | op2 << 8;
 				const auto	high = ( low & 0xFF00 ) | ( ( low + 1 ) & 0xFF );
-				const auto	memory = readMap[ low >> 12 ];
+				const auto	memory = readMap[ low >> chunkBits ];
 
-				if ( ! memory || isPort ( low ) || isPort ( high ) || ! jump ( memory[ low & 0xFFF ] | unsigned ( memory[ high & 0xFFF ] ) << 8 ) )
+				if ( ! memory || isPort ( low ) || isPort ( high ) || ! jump ( memory[ low & chunkMask ] | unsigned ( memory[ high & chunkMask ] ) << 8 ) )
 					goto out;
 
 				cyclesLeft -= 5;
@@ -476,7 +486,7 @@ void Cpu::runInstructions () noexcept
 				const auto	address = low | unsigned ( stack[ uint8_t ( sp + 2 ) ] ) << 8;
 
 				// RTS reads from the return address before it goes on to the next one
-				if ( ! readMap[ address >> 12 ] || isPort ( address ) || ! jump ( ( address + 1 ) & 0xFFFF ) )
+				if ( ! readMap[ address >> chunkBits ] || isPort ( address ) || ! jump ( ( address + 1 ) & 0xFFFF ) )
 					goto out;
 
 				sp += 2;

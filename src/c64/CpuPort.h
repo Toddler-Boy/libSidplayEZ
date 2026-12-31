@@ -43,8 +43,8 @@ public:
 		floating7 = {};
 
 		direction = 0;
-		data = 0x3F;
-		pins = 0x3F;
+		data = 0;
+		pins = 0;
 
 		update ();
 	}

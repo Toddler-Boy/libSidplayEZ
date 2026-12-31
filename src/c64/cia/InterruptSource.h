@@ -45,6 +45,7 @@ public:
 		underflowB	= 1 << 1,
 		alarm		= 1 << 2,
 		serialPort	= 1 << 3,
+		flag		= 1 << 4,	// the pin
 		request		= 1 << 7,	// the interrupt itself, and set or clear for the mask
 	};
 

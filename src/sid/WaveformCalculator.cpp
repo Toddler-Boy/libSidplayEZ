@@ -42,6 +42,9 @@ static float linearDistance ( const float distance, const int i ) noexcept		{	re
 static float quadraticDistance ( const float distance, const int i ) noexcept	{	return 1.0f / ( 1.0f + ( i * i ) * distance );	}
 //-----------------------------------------------------------------------------
 
+static constexpr auto	numCombinations = 5;
+static constexpr auto	noisePulse = 4;
+
 struct CombinedWaveformConfig final
 {
 	DistanceFunction	distanceFunction;
@@ -61,7 +64,7 @@ struct CombinedWaveformConfig final
 * XORed with the sampled ones, then the number of wrong bits out of 32768. With a sawtooth on the 6581
 * only the first half of the wave counts
 */
-static constexpr CombinedWaveformConfig	configs[ 3 ][ 2 ][ 5 ] =
+static constexpr CombinedWaveformConfig	configs[ 3 ][ 2 ][ numCombinations ] =
 {
 	{	// Weak
 		{	// 6581 R2 4383 sampled by ltx128
@@ -85,8 +88,6 @@ static constexpr CombinedWaveformConfig	configs[ 3 ][ 2 ][ 5 ] =
 			{ quadraticDistance, 0.969898582f, 1.00785899f, 1.30233467f, 0.00962228701f, 0.146903187f },
 			// PTS error  4809,   60 bits, RMS -15.03 dB
 			{ exponentialDistance, 0.941834152f, 1.06401193f, 0.991132736f, 0.995310068f, 1.41105855f },
-			// NP  guessed
-			{ exponentialDistance, 0.95f, 1.0f, 1.15f, 1.0f, 1.45f },
 		},
 	},
 	{	// Average
@@ -111,8 +112,6 @@ static constexpr CombinedWaveformConfig	configs[ 3 ][ 2 ][ 5 ] =
 			{ quadraticDistance, 0.911938608f, 0.996440411f, 1.2278074f, 0.000117214302f, 0.18948476f },
 			// PTS error  6913,  127 bits, RMS -13.23 dB
 			{ exponentialDistance, 0.938004673f, 1.04827631f, 1.21178246f, 0.915959001f, 1.42698038f },
-			// NP  guessed
-			{ exponentialDistance, 0.95f, 1.0f, 1.15f, 1.0f, 1.45f },
 		},
 	},
 	{	// Strong
@@ -137,8 +136,6 @@ static constexpr CombinedWaveformConfig	configs[ 3 ][ 2 ][ 5 ] =
 			{ quadraticDistance, 0.892224431f, 1.22416508f, 1.74952936f, 0.0251259189f, 0.13089405f },
 			// PTS error  6702,  300 bits, RMS -11.14 dB
 			{ linearDistance, 0.91124934f, 0.963609755f, 0.909965038f, 1.07445884f, 1.82399702f },
-			// NP  guessed
-			{ exponentialDistance, 0.95f, 1.0f, 1.15f, 1.0f, 1.45f },
 		},
 	}
 };
@@ -208,12 +205,27 @@ static int16_t calculatePulldown ( const float* const weights, const float topBi
 }
 //-----------------------------------------------------------------------------
 
+// Noise and pulse in an 8580, this fits what VICE's noise_writeback tests have read from real ones
+[[ nodiscard ]] static int16_t getNoisePulse8580 ( const unsigned output ) noexcept
+{
+	return int16_t ( output < 0xFC0 ? output & output << 1 : 0xFC0 );
+}
+//-----------------------------------------------------------------------------
+
 static std::shared_ptr<const std::vector<int16_t>> buildPulldownTable ( const bool is6581, const CombinedWaveforms strength )
 {
-	auto	table = std::make_shared<std::vector<int16_t>> ( 5 * 4096 );
+	auto	table = std::make_shared<std::vector<int16_t>> ( numCombinations * 4096 );
 
-	for ( auto i = 0; i < 5; ++i )
+	for ( auto i = 0; i < numCombinations; ++i )
 	{
+		if ( i == noisePulse && ! is6581 )
+		{
+			for ( auto output = 0u; output < 4096; ++output )
+				( *table )[ i * 4096 + output ] = getNoisePulse8580 ( output );
+
+			continue;
+		}
+
 		const auto&	config = configs[ size_t ( strength ) ][ is6581 ? 0 : 1 ][ i ];
 
 		float	weights[ 12 * 2 + 1 ];

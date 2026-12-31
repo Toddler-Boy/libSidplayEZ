@@ -41,6 +41,9 @@ public:
 		mos6569,		// PAL-B
 		mos6572,		// PAL-N
 		mos6573,		// PAL-M
+		mos6569R1,		// the first PAL ones
+		mos8562,		// NTSC, in the C64C
+		mos8565,		// PAL, in the C64C
 	};
 
 	virtual void setModel ( Model model ) noexcept = 0;
@@ -48,8 +51,28 @@ public:
 	// Also goes back to the first 16k of the memory
 	virtual void reset () noexcept = 0;
 
-	// CIA 2 selects the 16k it can see, this is their first address
-	virtual void setMemoryBank ( uint16_t address ) noexcept = 0;
+	/**
+	* CIA 2 selects the 16k it can see
+	*
+	* @param address the first one of them
+	* @param isByDirection the port's direction has changed and not its value, that makes a difference in a C64C
+	*/
+	virtual void setMemoryBank ( uint16_t address, bool isByDirection ) noexcept = 0;
+
+	// A cartridge has replaced a part of what it sees, or it's gone
+	virtual void memoryChanged () noexcept = 0;
+
+	/**
+	* It may be behind and only do its work when somebody could notice. This brings it to the present, before
+	* somebody looks at it from outside of the machine
+	*/
+	virtual void catchUp () noexcept = 0;
+
+	// The CPU is about to change a byte in the color RAM or in one of the pages from Mmu::setWatchedPages ()
+	virtual void beforeWrite ( uint16_t address, uint8_t value ) noexcept = 0;
+
+	// What it has read last. That's still on the bus when the CPU reads from an address without a device
+	[[ nodiscard ]] virtual uint8_t getLastReadByte () noexcept = 0;
 
 	// The light pen's line goes low and high
 	virtual void triggerLightpen () noexcept = 0;

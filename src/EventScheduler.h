@@ -108,6 +108,9 @@ public:
 		runEnd = 0;
 	}
 
+	// Only in an event: the clock gets faster or slower, so run () has to end in front of another cycle
+	void setRunEnd ( const event_clock_t cycle ) noexcept		{	runEnd = 2 * cycle;	}
+
 	// From here on runCounted () runs that many events and no more
 	void setEventCount ( const unsigned int events ) noexcept	{	eventsLeft = events;	}
 

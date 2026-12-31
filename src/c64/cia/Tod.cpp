@@ -109,12 +109,12 @@ void Tod::write ( const int reg, uint8_t value ) noexcept
 		}
 	}
 
-	if ( target[ size_t ( reg ) ] == value )
-		return;
-
 	// AM and PM swap at 12
 	if ( ! setsAlarm && reg == hours && ( value & 0x1F ) == 0x12 )
 		value ^= 0x80;
+
+	if ( target[ size_t ( reg ) ] == value )
+		return;
 
 	target[ size_t ( reg ) ] = value;
 	checkAlarm ();

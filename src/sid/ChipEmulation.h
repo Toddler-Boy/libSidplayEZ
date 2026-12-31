@@ -350,12 +350,10 @@ private:
 
 	sidinline void clockBy ( const unsigned cycles ) noexcept
 	{
-		// Playback never waits that long, only the start-up does and it has no use for the samples
-		constexpr auto	maxPlayedCycles = 4000u;
-
 		clockedUntil += cycles;
 
-		if ( cycles > maxPlayedCycles ) [[ unlikely ]]
+		// Playback never waits that long, only the start-up does and it has no use for the samples
+		if ( cycles > maxCyclesBetweenClocks ) [[ unlikely ]]
 			clockUnheard ( cycles );
 		else
 			numSamples += clockInto ( samples.data () + numSamples, digiSamples.data () + numSamples, cycles );

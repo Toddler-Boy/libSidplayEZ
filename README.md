@@ -4,9 +4,12 @@ A Commodore 64 as a library: the machine itself, and a player for its music. It'
 
 **The machine**
 - 6510, both CIAs, VIC-II and memory, every cycle at its time. PAL, NTSC, and the variants from South America
+- The VIC-II draws the complete picture, borders and sprites and all the tricks of the demos. For music there's one without a picture
 - MOS 6581 and 8580, up to 15 of them, with the filters calculated from their circuits
 - No two 6581s sound alike: capacitors, filter curve, distortion, leakage and more can be set, even while it plays
 - The FM chip (YM3812) of the SFX Sound Expander
+- Cartridges, from plain ROMs to the ones with flash memory and freezers
+- Up to four disk drives, 1541, 1571 or 1581, each with its own 6502, down to the bits on the disk. Fast loaders and copy protections work. The files are .d64, .g64, .d71, .g71 and .d81
 
 **The music player**
 - PSID and RSID files up to version 5, and Basic programs
@@ -41,7 +44,8 @@ It needs C++23, clang and a CPU with SSE4.2 or NEON. There is nothing to configu
 | Folder | What's in it |
 | --- | --- |
 | `src` | `EventScheduler` keeps the time, `Mixer` puts the sound together |
-| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic` |
+| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `cartridge` |
+| `src/drive` | the disk drives: `SerialBus` connects them, `Drive` makes all of them, `FiveInchDrive` and `Drive1581` are what's behind it. `Mechanism` and `FloppyController` are between the head and the CPU, `Disk` has the files |
 | `src/sid` | the SIDs: `Chip`, `Settings`, voices and filters |
 | `src/fm` | the Sound Expander |
 | `src/dsp` | resampling and the stereo image |
@@ -54,7 +58,7 @@ The player builds on the machine, never the other way round.
 
 ## Where it comes from
 
-It started as a copy of [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) with its SID emulation reSIDfp by Leandro Nini, Antti Lankila, Dag Lem and others. The model of the chips is still theirs, the parts of the chip have the same names, so improvements can move between the two. Everything around it has been rewritten by Michael Hartmann together with Claude (Anthropic). See [AUTHORS](AUTHORS) for everybody who made this possible.
+It started as a copy of [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) with its SID emulation reSIDfp by Leandro Nini, Antti Lankila, Dag Lem and others. The model of the chips is still theirs, the parts of the chip have the same names, so improvements can move between the two. The VIC-II with its picture, the cartridges and the disk drives come from [VICE](https://vice-emu.sourceforge.io) by Hannu Nuotio, Daniel Kahlin, Ettore Perazzoli, Andreas Boose, Andre Fachat, Istvan Fabian, Groepaz and others. Everything around it has been rewritten by Michael Hartmann together with Claude (Anthropic). See [AUTHORS](AUTHORS) for everybody who made this possible.
 
 GNU General Public License, version 2 or later, see [COPYING](COPYING).
 

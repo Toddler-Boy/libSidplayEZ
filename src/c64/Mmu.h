@@ -28,8 +28,11 @@
 
 #include "../Endian.h"
 #include "../EventScheduler.h"
+#include "cartridge/Cartridge.h"
+#include "cpu/CpuMemory.h"
 #include "CpuPort.h"
 #include "Roms.h"
+#include "VideoChip.h"
 
 namespace libUltra64::c64
 {
@@ -37,7 +40,7 @@ namespace libUltra64::c64
 class IoArea;
 
 // The C64's memory: RAM, ROMs, and what the CPU sees of them
-class Mmu final
+class Mmu final : public CpuMemory
 {
 public:
 	Mmu ( EventScheduler& scheduler, IoArea& io ) noexcept;
@@ -61,33 +64,23 @@ public:
 	void installBasicTrap ( const uint16_t address ) noexcept	{	basic.installTrap ( address );			}
 	void setBasicSubtune ( const uint8_t tune ) noexcept		{	basic.setSubtune ( tune );				}
 
-	// What's behind the CPU's accesses in chunks of 4k, nullptr = not plain memory. Only a write to the CPU port changes it
-	[[ nodiscard ]] sidinline const uint8_t* const* getReadMap () const noexcept	{	return readMap.data ();		}
-	[[ nodiscard ]] sidinline uint8_t* const* getWriteMap () const noexcept			{	return writeMap.data ();	}
+	// The video chip wants to know about every write to these before it happens, one bit per page
+	using PageSet = std::array<uint64_t, 4>;
 
-	// Only in the second half of a cycle, that's when the chips expect the CPU
-	[[ nodiscard ]] sidinline uint8_t cpuRead ( const uint16_t address ) noexcept
-	{
-		if ( const auto memory = readMap[ address >> 12 ]; memory && ! isCpuPort ( address ) ) [[ likely ]]
-			return memory[ address & 0xFFF ];
+	void setWatchedPages ( const PageSet& pages ) noexcept;
+	[[ nodiscard ]] const PageSet& getWatchedPages () const noexcept				{	return watchedPages;		}
 
-		return readChip ( address );
-	}
+	// What the video chip sees: RAM, the character ROM in two of its banks, and parts of some cartridges
+	[[ nodiscard ]] sidinline uint8_t readVideo ( const uint16_t address ) const noexcept	{	return videoMap[ address >> 12 ][ address & 0xFFF ];	}
+	[[ nodiscard ]] bool isCharacterRomVisible () const noexcept							{	return ! isUltimaxVideo ();	}
 
-	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept
-	{
-		if ( const auto memory = writeMap[ address >> 12 ]; memory && ! isCpuPort ( address ) ) [[ likely ]]
-			memory[ address & 0xFFF ] = value;
-		else
-			writeChip ( address, value );
-	}
+	// nullptr = nothing is plugged in
+	void setCartridge ( Cartridge* cartridge ) noexcept;
+	void mapCartridge ( const Cartridge::Mapping& mapping ) noexcept;
 
-	// Should be the last byte the VIC has read. Ours doesn't read any, so it's a random one
-	[[ nodiscard ]] uint8_t getLastReadByte () noexcept
-	{
-		lastByteSeed = lastByteSeed * 1664525 + 1013904223;
-		return uint8_t ( lastByteSeed );
-	}
+	// The last byte the video chip has read, it's what the CPU gets from an address without a device
+	void setVideoChip ( VideoChip& chip ) noexcept				{	videoChip = &chip;	setWatchedPages ( {} );	}
+	[[ nodiscard ]] uint8_t getLastReadByte () const noexcept	{	return videoChip->getLastReadByte ();	}
 
 private:
 	EventScheduler&	eventScheduler;
@@ -100,18 +93,35 @@ private:
 	Rom<0x1000>	characters;
 	CpuPort		cpuPort;
 
-	// In 4k chunks, nullptr = the I/O area
-	std::array<const uint8_t*, 16>	readMap;
-	std::array<uint8_t*, 16>		writeMap;
+	// In the CPU's maps nullptr = a chip, a cartridge or nothing at all has to answer, and for writes also a watched page
+	std::array<const uint8_t*, 16>	videoMap;
 
-	uint32_t	lastByteSeed = 3686734;
+	Cartridge*			cartridge = nullptr;
+	Cartridge::Mapping	slot;
+	bool				hasSlotChanged = false;
 
-	[[ nodiscard ]] static sidinline bool isCpuPort ( const uint16_t address ) noexcept	{	return address < 2;	}
+	PageSet		watchedPages = {};
 
-	[[ nodiscard ]] uint8_t readChip ( uint16_t address ) noexcept;
-	void writeChip ( uint16_t address, uint8_t value ) noexcept;
+	VideoChip*	videoChip = nullptr;
+
+	[[ nodiscard ]] uint8_t readOther ( uint16_t address ) noexcept override;
+	void writeOther ( uint16_t address, uint8_t value ) noexcept override;
+
+	[[ nodiscard ]] bool isIoVisible () const noexcept			{	return ! readMap[ 0xD000 >> chunkBits ];	}
+	[[ nodiscard ]] bool isUltimax () const noexcept			{	return slot.mode == Cartridge::Mode::ultimax;	}
+	[[ nodiscard ]] bool isUltimaxVideo () const noexcept		{	return isUltimax () && ! slot.isHiddenFromVideo;	}
+
+	// $8000-$9FFF, and where the other half of a cartridge is
+	[[ nodiscard ]] static bool isLowRom ( const size_t address ) noexcept	{	return address >> 13 == 4;	}
+	[[ nodiscard ]] bool isHighRom ( size_t address ) const noexcept;
+	[[ nodiscard ]] bool isWatched ( const size_t page ) const noexcept	{	return watchedPages[ page >> 6 ] >> ( page & 63 ) & 1;	}
+
+	// Memory without a gap in the map, nullptr = the CPU has to ask
+	void mapChunks ( unsigned start, unsigned size, const uint8_t* source ) noexcept;
 
 	void updateMaps () noexcept;
+	void updateVideoMap () noexcept;
+	void updateWriteMap ( size_t page ) noexcept;
 };
 //-----------------------------------------------------------------------------
 

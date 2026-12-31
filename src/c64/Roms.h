@@ -44,7 +44,8 @@ public:
 			std::copy_n ( source, size, data.begin () );
 	}
 
-	[[ nodiscard ]] uint8_t* at ( const uint16_t address ) noexcept	{	return &data[ address & ( size - 1 ) ];	}
+	[[ nodiscard ]] uint8_t* at ( const uint16_t address ) noexcept				{	return &data[ address & ( size - 1 ) ];	}
+	[[ nodiscard ]] const uint8_t* at ( const uint16_t address ) const noexcept	{	return &data[ address & ( size - 1 ) ];	}
 
 protected:
 	std::array<uint8_t, size>	data = {};

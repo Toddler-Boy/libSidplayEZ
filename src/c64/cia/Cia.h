@@ -29,7 +29,6 @@
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
 #include "../Bank.h"
-#include "../Controls.h"
 #include "CiaModel.h"
 #include "InterruptSource.h"
 #include "SerialPort.h"
@@ -39,16 +38,39 @@
 namespace libUltra64::c64
 {
 
-class Machine;
-
 /**
-* Based on VICE, the serial port on Denise. The first CIA is at $DC00 and makes IRQs, the second
-* one at $DD00 and makes NMIs
+* The 6526: two ports, two timers, a clock and a serial port. Based on VICE, the serial port on Denise
 */
 class Cia final : public Bank
 {
 public:
-	Cia ( Machine& machine, EventScheduler& scheduler, bool isFirst ) noexcept;
+	// What its pins are connected to
+	class Connection
+	{
+	public:
+		// The levels of the lines
+		struct Ports final
+		{
+			uint8_t	a;
+			uint8_t	b;
+		};
+
+		// What it reads while it puts these levels on the lines. Its inputs are high in there
+		[[ nodiscard ]] virtual Ports readPorts ( Ports outputs ) noexcept = 0;
+
+		/**
+		* @param isByDirection it has changed the direction and not the value
+		*/
+		virtual void writePortA ( Ports outputs, bool isByDirection ) noexcept = 0;
+		virtual void writePortB ( Ports outputs ) noexcept = 0;
+
+		virtual void setIrq ( bool isActive ) noexcept = 0;
+
+	protected:
+		~Connection () = default;
+	};
+
+	Cia ( EventScheduler& scheduler, Connection& connection ) noexcept;
 
 	void setModel ( CiaModel model ) noexcept;
 	void reset () noexcept;
@@ -58,8 +80,11 @@ public:
 
 	void setTodPowerOnSeed ( const uint32_t seed ) noexcept		{	tod.setPowerOnSeed ( seed );	}
 
-	// A key or a joystick has been pressed or released
-	void controlsChanged () noexcept;
+	// The FLAG pin has gone low
+	void setFlag () noexcept	{	interruptSource.trigger ( InterruptSource::flag );	}
+
+	// The levels it puts on the lines
+	[[ nodiscard ]] Connection::Ports getOutputs () const noexcept	{	return { getPortA (), getPortB () };	}
 
 	void poke ( uint16_t address, uint8_t value ) noexcept override;
 	[[ nodiscard ]] uint8_t peek ( uint16_t address ) noexcept override;
@@ -93,9 +118,8 @@ private:
 		CRB
 	};
 
-	Machine&		machine;
 	EventScheduler&	eventScheduler;
-	const bool		isFirst;
+	Connection&		connection;
 
 	std::array<uint8_t, 0x10>	regs;
 
@@ -120,15 +144,9 @@ private:
 	void todAlarm () noexcept;
 	void serialPortDone () noexcept;
 
-	// Something's pressed on the keyboard or the joysticks, only ever on the first CIA
-	bool			hasControls = false;
-
-	// The levels that the CIA puts on the ports' lines, and with the keyboard and the joysticks on them
 	[[ nodiscard ]] uint8_t getPortA () const noexcept	{	return uint8_t ( regs[ PRA ] | ~regs[ DDRA ] );	}
 	[[ nodiscard ]] uint8_t getPortB () const noexcept;
-	[[ nodiscard ]] sidnoinline Controls::Ports readControls () const noexcept;
 
-	void updateLightpen () noexcept;
 	[[ nodiscard ]] uint8_t read ( uint8_t reg ) noexcept;
 	void write ( uint8_t reg, uint8_t value ) noexcept;
 };

@@ -51,13 +51,23 @@ private:
 class ColorRam final : public Bank
 {
 public:
-	void reset () noexcept	{	ram.fill ( 0 );	}
+	void reset () noexcept								{	ram.fill ( 0 );		}
+	void setVideoChip ( VideoChip& chip ) noexcept		{	videoChip = &chip;	}
 
-	sidinline void poke ( const uint16_t address, const uint8_t value ) noexcept override	{	ram[ address & 0x3FF ] = value & 0xF;	}
-	[[ nodiscard ]] sidinline uint8_t peek ( const uint16_t address ) noexcept override		{	return ram[ address & 0x3FF ];			}
+	// For the video chip
+	[[ nodiscard ]] uint8_t read ( const uint16_t address ) const noexcept	{	return ram[ address & 0x3FF ];	}
+
+	sidinline void poke ( const uint16_t address, const uint8_t value ) noexcept override
+	{
+		videoChip->beforeWrite ( address, value );
+		ram[ address & 0x3FF ] = value & 0xF;
+	}
+
+	[[ nodiscard ]] sidinline uint8_t peek ( const uint16_t address ) noexcept override		{	return ram[ address & 0x3FF ];	}
 
 private:
 	std::array<uint8_t, 0x400>	ram;
+	VideoChip*					videoChip = nullptr;
 };
 //-----------------------------------------------------------------------------
 
