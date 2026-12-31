@@ -80,13 +80,11 @@ public:
 	// For the user
 	//
 	[[ nodiscard ]] bool isMotorOn () const noexcept		{	return ( control & motorBit ) != 0;	}
-	[[ nodiscard ]] bool isLedOn () const noexcept			{	return ( control & ledBit ) != 0;	}
 	[[ nodiscard ]] int getHalfTrack () const noexcept		{	return halfTrack;	}
 	[[ nodiscard ]] int getSide () const noexcept			{	return side;	}
 
 private:
 	static constexpr uint8_t	motorBit = 0x04;
-	static constexpr uint8_t	ledBit = 0x08;
 
 	// In a microsecond, that's a cycle of the CPU at 1 MHz
 	static constexpr auto	ticksPerMicrosecond = 16;

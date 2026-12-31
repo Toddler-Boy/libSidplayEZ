@@ -128,9 +128,9 @@ void FiveInchDrive::diskChanged ( Disk* const newDisk, const bool isAtOnce ) noe
 }
 //-----------------------------------------------------------------------------
 
-Drive::Status FiveInchDrive::getStatus () const noexcept
+float FiveInchDrive::getTrack () const noexcept
 {
-	return { mechanism.isLedOn (), mechanism.isMotorOn (), float ( mechanism.getHalfTrack () ) / 2.0f + 1.0f + float ( mechanism.getSide () ) * 35.0f };
+	return float ( mechanism.getHalfTrack () ) / 2.0f + 1.0f + float ( mechanism.getSide () ) * 35.0f;
 }
 //-----------------------------------------------------------------------------
 
@@ -160,6 +160,16 @@ uint8_t FiveInchDrive::BusConnection::readPortA () noexcept
 		return 0xFF;
 
 	return uint8_t ( 0x7E | ( drive.mechanism.isOnFirstTrack () ? 0 : 0x01 ) | ( drive.mechanism.isByteReady () ? 0 : 0x80 ) );
+}
+//-----------------------------------------------------------------------------
+
+void FiveInchDrive::DiskConnection::writePortB ( const uint8_t pins ) noexcept
+{
+	// Where the ROM waits for something to do, there it also blinks. The same in a 1541 and a 1571
+	constexpr auto	afterBlinking = 0xEC9B;
+
+	drive.mechanism.setControl ( pins );
+	drive.setLed ( ( pins & 0x08 ) != 0, drive.cpu.getProgramCounter () == afterBlinking && drive.hasError () );
 }
 //-----------------------------------------------------------------------------
 

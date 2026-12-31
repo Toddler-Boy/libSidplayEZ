@@ -64,6 +64,9 @@ Drive::Drive ( const Model _model, c64::CpuMemory& memory, const std::span<const
 
 void Drive::reset ( const event_clock_t ticks, const bool newIsAttention ) noexcept
 {
+	setLed ( false, false );
+	isLedBlinking = false;
+
 	eventScheduler.reset ();
 	idle ();
 
@@ -140,13 +143,39 @@ void Drive::setAttention ( const bool isHigh ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-// From the next cycle on
+event_clock_t Drive::getPortTicks () const noexcept
+{
+	return endTicks == startTicks ? startTicks : toTicks ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) + 1 );
+}
+//-----------------------------------------------------------------------------
+
 void Drive::setBusPins ( const uint8_t pins ) noexcept
 {
-	const auto	ticks = endTicks == startTicks ? startTicks : toTicks ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) + 1 );
-
 	if ( busPins.back ().pins != pins )
-		busPins.push_back ( { ticks, pins } );
+		busPins.push_back ( { getPortTicks (), pins } );
+}
+//-----------------------------------------------------------------------------
+
+void Drive::setLed ( const bool isOn, const bool isBlinking ) noexcept
+{
+	if ( isOn == isLedOn )
+		return;
+
+	const auto	now = getPortTicks ();
+
+	if ( isLedOn )
+		ledTicks += now - ledStart;
+	else
+		isLedBlinking = isBlinking;
+
+	isLedOn = isOn;
+	ledStart = now;
+}
+//-----------------------------------------------------------------------------
+
+Drive::Status Drive::getStatus () const noexcept
+{
+	return { .isMotorOn = isMotorOn (), .track = getTrack (), .ticks = endTicks, .ledTicks = ledTicks + ( isLedOn ? std::max<event_clock_t> ( endTicks - ledStart, 0 ) : 0 ), .isError = isLedBlinking && hasError () };
 }
 //-----------------------------------------------------------------------------
 

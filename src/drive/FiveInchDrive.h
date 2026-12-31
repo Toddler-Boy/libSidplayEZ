@@ -45,9 +45,6 @@ public:
 
 	FiveInchDrive ( Model model, std::span<const uint8_t> rom );
 
-	// Drive
-	[[ nodiscard ]] Status getStatus () const noexcept override;
-
 private:
 	class Memory final : public c64::CpuMemory
 	{
@@ -57,6 +54,8 @@ private:
 		// Everything the CPU reads directly
 		void map () noexcept;
 		void reset () noexcept		{	ram.fill ( 0 );	}
+
+		[[ nodiscard ]] uint8_t readRam ( const size_t address ) const noexcept	{	return ram[ address ];	}
 
 	private:
 		static constexpr auto	ramSize = 0x800;
@@ -96,7 +95,7 @@ private:
 		[[ nodiscard ]] uint8_t readPortA () noexcept override					{	return drive.mechanism.readByte ();	}
 		[[ nodiscard ]] uint8_t readPortB () noexcept override;
 		void writePortA ( const uint8_t pins ) noexcept override				{	drive.mechanism.setWriteByte ( pins );	}
-		void writePortB ( const uint8_t pins ) noexcept override				{	drive.mechanism.setControl ( pins );	}
+		void writePortB ( uint8_t pins ) noexcept override;
 		void setCa2 ( const bool isHigh ) noexcept override						{	drive.mechanism.setByteReadyEnabled ( isHigh );	}
 		void setCb2 ( const bool isHigh ) noexcept override						{	drive.mechanism.setWriting ( ! isHigh );	}
 		void setIrq ( const bool isActive, const int cyclesAgo ) noexcept override	{	drive.setIrq ( isActive, cyclesAgo );	}
@@ -139,6 +138,9 @@ private:
 	void diskChanged ( Disk* newDisk, bool isAtOnce ) noexcept override;
 	[[ nodiscard ]] Lines toLines ( uint8_t pins ) const noexcept override;
 	void attentionChanged ( bool isHigh ) noexcept override;
+	[[ nodiscard ]] bool isMotorOn () const noexcept override	{	return mechanism.isMotorOn ();	}
+	[[ nodiscard ]] float getTrack () const noexcept override;
+	[[ nodiscard ]] bool hasError () const noexcept override	{	return memory.readRam ( 0x026D ) != 0;	}
 };
 //-----------------------------------------------------------------------------
 

@@ -49,9 +49,14 @@ public:
 
 	struct Status final
 	{
-		bool	isLedOn = false;
 		bool	isMotorOn = false;
 		float	track = 0.0f;		// they start at 1, there are also ones in between
+
+		// The time, and for how much of it the LED has been on. It can be too short to see it in between
+		event_clock_t	ticks = 0;
+		event_clock_t	ledTicks = 0;
+
+		bool	isError = false;	// it's blinking because of one, not because the drive is busy
 	};
 
 	using Lines = c64::SerialDevice::Lines;
@@ -90,7 +95,7 @@ public:
 	std::unique_ptr<Disk> changeDisk ( std::unique_ptr<Disk> newDisk ) noexcept;
 	[[ nodiscard ]] Disk* getDisk () const noexcept		{	return disk.get ();	}
 
-	[[ nodiscard ]] virtual Status getStatus () const noexcept = 0;
+	[[ nodiscard ]] Status getStatus () const noexcept;
 
 	//
 	// For the bus
@@ -140,11 +145,22 @@ protected:
 
 	virtual void attentionChanged ( bool isHigh ) noexcept = 0;
 
+	[[ nodiscard ]] virtual bool isMotorOn () const noexcept = 0;
+	[[ nodiscard ]] virtual float getTrack () const noexcept = 0;
+
+	// The ROM has one that nobody has asked for yet. Only right while no other program runs in the drive
+	[[ nodiscard ]] virtual bool hasError () const noexcept = 0;
+
 	// How the port pulls the lines down
 	[[ nodiscard ]] virtual Lines toLines ( uint8_t pins ) const noexcept = 0;
 
 	[[ nodiscard ]] bool isAttentionHigh () const noexcept	{	return isAttention;	}
 	void setBusPins ( uint8_t pins ) noexcept;
+
+	/**
+	* @param isBlinking the ROM does that because of an error
+	*/
+	void setLed ( bool isOn, bool isBlinking ) noexcept;
 
 	// The levels in this cycle, with everybody else
 	[[ nodiscard ]] Lines getBusLines () noexcept	{	return bus->getLinesAt ( toTicks ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) ) );	}
@@ -184,6 +200,14 @@ private:
 
 	event_clock_t	startTicks = 0;
 	event_clock_t	endTicks = 0;		// of what it has done, or is doing right now
+
+	bool			isLedOn = false;
+	bool			isLedBlinking = false;	// when it went on the last time
+	event_clock_t	ledStart = 0;		// since then
+	event_clock_t	ledTicks = 0;		// all the times before
+
+	// When a port changes its pins, from the next cycle on
+	[[ nodiscard ]] event_clock_t getPortTicks () const noexcept;
 
 	[[ nodiscard ]] event_clock_t toTicks ( const event_clock_t cycle ) const noexcept	{	return firstTicks + ( cycle - firstCycle ) * ticksPerCycle;	}
 	[[ nodiscard ]] event_clock_t toCycle ( const event_clock_t ticks ) const noexcept	{	return firstCycle + ( ticks - firstTicks ) / ticksPerCycle;	}

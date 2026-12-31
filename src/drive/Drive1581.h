@@ -40,9 +40,6 @@ public:
 
 	explicit Drive1581 ( std::span<const uint8_t> rom );
 
-	// Drive
-	[[ nodiscard ]] Status getStatus () const noexcept override;
-
 private:
 	class Memory final : public c64::CpuMemory
 	{
@@ -52,6 +49,8 @@ private:
 		// Everything the CPU reads directly
 		void map () noexcept;
 		void reset () noexcept		{	ram.fill ( 0 );	}
+
+		[[ nodiscard ]] uint8_t readRam ( const size_t address ) const noexcept	{	return ram[ address ];	}
 
 	private:
 		static constexpr auto	ramSize = 0x2000;
@@ -83,13 +82,14 @@ private:
 	c64::Cia			cia { eventScheduler, ciaConnection };
 	FloppyController	controller { eventScheduler, FloppyController::Model::wd1772 };
 
-	bool				isLedOn = false;
-
 	// Drive
 	void resetChips () noexcept override;
 	void diskChanged ( Disk* newDisk, bool isAtOnce ) noexcept override;
 	[[ nodiscard ]] Lines toLines ( uint8_t pins ) const noexcept override;
 	void attentionChanged ( bool isHigh ) noexcept override;
+	[[ nodiscard ]] bool isMotorOn () const noexcept override	{	return controller.isMotorOn ();	}
+	[[ nodiscard ]] float getTrack () const noexcept override	{	return float ( controller.getHeadTrack () + 1 );	}
+	[[ nodiscard ]] bool hasError () const noexcept override	{	return ( memory.readRam ( 0x79 ) & 0x20 ) != 0;	}
 };
 //-----------------------------------------------------------------------------
 

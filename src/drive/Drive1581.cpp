@@ -95,12 +95,6 @@ void Drive1581::diskChanged ( Disk* const newDisk, bool ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-Drive::Status Drive1581::getStatus () const noexcept
-{
-	return { isLedOn, controller.isMotorOn (), float ( controller.getHeadTrack () + 1 ) };
-}
-//-----------------------------------------------------------------------------
-
 // Bit 1 of the port pulls the data line down, bit 3 the clock. Bit 4 answers every attention without the CPU
 Drive::Lines Drive1581::toLines ( const uint8_t pins ) const noexcept
 {
@@ -136,12 +130,15 @@ c64::Cia::Connection::Ports Drive1581::CiaConnection::readPorts ( const Ports ou
 }
 //-----------------------------------------------------------------------------
 
-// The motor is on when its line is low
+// The motor is on when its line is low. Bit 6 has the LED, bit 5 a second one for the power. Only that one blinks after an
+// error, so its pauses count too. The ROM can leave it off when the error is gone
 void Drive1581::CiaConnection::writePortA ( const Ports outputs, bool ) noexcept
 {
 	drive.controller.setSide ( outputs.a & 0x01 );
 	drive.controller.setMotor ( ( outputs.a & 0x04 ) == 0 );
-	drive.isLedOn = ( outputs.a & 0x40 ) != 0;
+
+	const auto	isBlinking = ( outputs.a & 0x20 ) == 0 && drive.hasError ();
+	drive.setLed ( ( outputs.a & 0x40 ) != 0 || isBlinking, isBlinking );
 }
 //-----------------------------------------------------------------------------
 
