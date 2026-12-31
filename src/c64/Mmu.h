@@ -39,6 +39,7 @@ namespace libUltra64::c64
 {
 
 class IoArea;
+class RamExpansion;
 
 // The C64's memory: RAM, ROMs, and what the CPU sees of them
 class Mmu final : public CpuMemory
@@ -79,6 +80,22 @@ public:
 	void setCartridge ( Cartridge* cartridge ) noexcept;
 	void mapCartridge ( const Cartridge::Mapping& mapping ) noexcept;
 
+	// What a RAM expansion reads and writes. It's the same as for the CPU, but that one has its port to itself
+	[[ nodiscard ]] uint8_t readDma ( const uint16_t address ) noexcept		{	return isPort ( address ) ? ram[ address ] : cpuRead ( address );	}
+	[[ nodiscard ]] uint8_t readRamBelowIo ( const uint16_t address ) noexcept	{	return address >> 12 == 0xD && isIoVisible () ? ram[ address ] : readDma ( address );	}
+	void writeDma ( uint16_t address, uint8_t value ) noexcept;
+
+	// It wants to know when the CPU writes to $FF00. From then on that address belongs to the expansion until it's done
+	enum class Trigger : uint8_t
+	{
+		off,
+		armed,
+		fired,
+	};
+
+	void setTrigger ( Trigger state ) noexcept;
+	void setRamExpansion ( RamExpansion* const expansion ) noexcept	{	ramExpansion = expansion;	}
+
 	// nullptr = nothing is connected
 	void setTapeDevice ( TapeDevice* const device ) noexcept	{	tapeDevice = device;	}
 
@@ -104,6 +121,9 @@ private:
 	Cartridge::Mapping	slot;
 	bool				hasSlotChanged = false;
 
+	RamExpansion*	ramExpansion = nullptr;
+	Trigger			trigger = Trigger::off;
+
 	TapeDevice*	tapeDevice = nullptr;
 
 	PageSet		watchedPages = {};
@@ -112,6 +132,7 @@ private:
 
 	[[ nodiscard ]] uint8_t readOther ( uint16_t address ) noexcept override;
 	void writeOther ( uint16_t address, uint8_t value ) noexcept override;
+	void changeRam ( uint16_t address, uint8_t value ) noexcept;
 
 	[[ nodiscard ]] bool isIoVisible () const noexcept			{	return ! readMap[ 0xD000 >> chunkBits ];	}
 	[[ nodiscard ]] bool isUltimax () const noexcept			{	return slot.mode == Cartridge::Mode::ultimax;	}

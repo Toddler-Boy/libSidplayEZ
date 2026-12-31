@@ -25,6 +25,7 @@
 #include "Vic.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "../Machine.h"
 
@@ -57,6 +58,7 @@ void Vic::reset () noexcept
 {
 	s = {};
 	isInterruptActive = false;
+	hasSprite0Started = false;
 	isBusTaken = true;		// the first cycle gives it back
 
 	// The same place in the picture as the FastVic. The first event goes on to the next cycle, that's a new line
@@ -359,6 +361,7 @@ void Vic::clockSprites ( const VicCycle& cycle ) noexcept
 		if ( cycle.has ( spriteDma ) && isInItsFirstLine && ! ( s.spriteDma & bit ) )
 		{
 			s.spriteDma |= bit;
+			hasSprite0Started |= i == 0;
 			sprite.mcBase = 0;
 			sprite.expansionFlipFlop = true;
 		}
@@ -434,10 +437,13 @@ void Vic::clockBus ( const VicCycle& cycle ) noexcept
 	else if ( s.cyclesUntilBus )
 		--s.cyclesUntilBus;
 
+	// Sprite 0 has it in the same cycle it's found in, that takes a moment
+	const auto	isLate = std::exchange ( hasSprite0Started, false );
+
 	if ( needsBus != isBusTaken )
 	{
 		isBusTaken = needsBus;
-		machine.setBusAvailable ( ! needsBus );
+		machine.setBusAvailable ( ! needsBus, needsBus && isLate );
 	}
 
 	if ( s.isBadLine && cycle.has ( matrixFetch ) )

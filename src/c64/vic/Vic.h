@@ -254,6 +254,7 @@ private:
 
 	bool	isInterruptActive = false;
 	bool	isBusTaken = false;
+	bool	hasSprite0Started = false;	// in this cycle
 
 	// Where these start in a line
 	unsigned	matrixBusStart = 0;

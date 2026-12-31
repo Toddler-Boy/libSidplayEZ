@@ -45,7 +45,7 @@ It needs C++23, clang and a CPU with SSE4.2 or NEON. There is nothing to configu
 | Folder | What's in it |
 | --- | --- |
 | `src` | `EventScheduler` keeps the time, `Mixer` puts the sound together |
-| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `cartridge` |
+| `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `cartridge`, and `expansion` with the REU and the GeoRAM |
 | `src/tape` | the Datasette: `Tape` has the pulses, `T64` the programs from its files |
 | `src/drive` | the disk drives: `SerialBus` connects them, `Drive` makes all of them, `FiveInchDrive` and `Drive1581` are what's behind it. `Mechanism` and `FloppyController` are between the head and the CPU, `Disk` has the files |
 | `src/sid` | the SIDs: `Chip`, `Settings`, voices and filters |
@@ -60,7 +60,7 @@ The player builds on the machine, never the other way round.
 
 ## Where it comes from
 
-It started as a copy of [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) with its SID emulation reSIDfp by Leandro Nini, Antti Lankila, Dag Lem and others. The model of the chips is still theirs, the parts of the chip have the same names, so improvements can move between the two. The VIC-II with its picture, the cartridges and the disk drives come from [VICE](https://vice-emu.sourceforge.io) by Hannu Nuotio, Daniel Kahlin, Ettore Perazzoli, Andreas Boose, Andre Fachat, Istvan Fabian, Groepaz and others. Everything around it has been rewritten by Michael Hartmann together with Claude (Anthropic). See [AUTHORS](AUTHORS) for everybody who made this possible.
+It started as a copy of [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) with its SID emulation reSIDfp by Leandro Nini, Antti Lankila, Dag Lem and others. The model of the chips is still theirs, the parts of the chip have the same names, so improvements can move between the two. The VIC-II with its picture, the cartridges, the disk drives and the REU's timing come from [VICE](https://vice-emu.sourceforge.io) by Hannu Nuotio, Daniel Kahlin, Ettore Perazzoli, Andreas Boose, Andre Fachat, Istvan Fabian, Groepaz and others. Everything around it has been rewritten by Michael Hartmann together with Claude (Anthropic). See [AUTHORS](AUTHORS) for everybody who made this possible.
 
 GNU General Public License, version 2 or later, see [COPYING](COPYING).
 

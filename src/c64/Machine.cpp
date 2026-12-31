@@ -84,6 +84,7 @@ void Machine::setModel ( const Model model ) noexcept
 
 void Machine::setCiaModel ( const CiaModel model ) noexcept
 {
+	ciaModel = model;
 	cia1.setModel ( model );
 	cia2.setModel ( model );
 }
@@ -109,7 +110,37 @@ void Machine::connectBanks () noexcept
 	connect ( 0x8, 0xB, colorRam );
 	connect ( 0xC, 0xC, cia1 );
 	connect ( 0xD, 0xD, cia2 );
-	connect ( 0xE, 0xF, cartridge ? static_cast<Bank&> ( *cartridge ) : openBus );
+
+	connectExpansionPort ();
+}
+//-----------------------------------------------------------------------------
+
+void Machine::connectExpansionPort () noexcept
+{
+	expansionPage.expansion = ramExpansion;
+	expansionPage.cartridge = cartridge;
+	expansionPage.openBus = &openBus;
+
+	for ( const auto page : { 0xE, 0xF } )
+		ioArea.setBank ( page, ramExpansion ? static_cast<Bank*> ( &expansionPage ) : cartridge ? static_cast<Bank*> ( cartridge ) : &openBus );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::ExpansionPage::poke ( const uint16_t address, const uint8_t value ) noexcept
+{
+	expansion->poke ( address, value );
+
+	if ( cartridge )
+		cartridge->poke ( address, value );
+}
+//-----------------------------------------------------------------------------
+
+uint8_t Machine::ExpansionPage::peek ( const uint16_t address ) noexcept
+{
+	if ( expansion->answers ( address, cartridge != nullptr ) )
+		return expansion->peek ( address );
+
+	return cartridge ? cartridge->peek ( address ) : openBus->peek ( address );
 }
 //-----------------------------------------------------------------------------
 
@@ -174,8 +205,17 @@ void Machine::setCartridge ( Cartridge* const newCartridge ) noexcept
 	cartridge = newCartridge;
 	mmu.setCartridge ( cartridge );
 
-	for ( const auto page : { 0xE, 0xF } )
-		ioArea.setBank ( page, cartridge ? static_cast<Bank*> ( cartridge ) : &openBus );
+	connectExpansionPort ();
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setRamExpansion ( RamExpansion* const expansion ) noexcept
+{
+	ramExpansion = expansion;
+
+	mmu.setTrigger ( Mmu::Trigger::off );
+	mmu.setRamExpansion ( ramExpansion );
+	connectExpansionPort ();
 }
 //-----------------------------------------------------------------------------
 
@@ -253,6 +293,9 @@ void Machine::reset () noexcept
 	if ( cartridge )
 		cartridge->reset ();
 
+	if ( ramExpansion )
+		ramExpansion->reset ();
+
 	// The CIA's port pulls all lines down until the Kernal has set it up
 	if ( serialDevice )
 	{
@@ -262,6 +305,9 @@ void Machine::reset () noexcept
 
 	numIrqs = 0;
 	isBusAvailable = true;
+	isDmaActive = false;
+	busTakenCycle = 0;
+	isBusLate = false;
 
 	lastIrqCycles = 0;
 	irqStart = 0;
@@ -351,13 +397,29 @@ void Machine::setIrq ( const bool state ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Machine::setBusAvailable ( const bool state ) noexcept
+void Machine::setBusAvailable ( const bool state, const bool isLate ) noexcept
 {
 	if ( state == isBusAvailable )
 		return;
 
 	isBusAvailable = state;
-	cpu.setRdy ( state );
+	isBusLate = isLate;
+
+	if ( ! isBusAvailable )
+		busTakenCycle = eventScheduler.getTime ( EVENT_CLOCK_PHI2 );
+
+	// The CPU only notices if nobody else has stopped it
+	if ( ! isDmaActive )
+		cpu.setRdy ( state );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setDma ( const bool isActive ) noexcept
+{
+	isDmaActive = isActive;
+
+	if ( isBusAvailable )
+		cpu.setRdy ( ! isDmaActive );
 }
 //-----------------------------------------------------------------------------
 

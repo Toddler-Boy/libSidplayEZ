@@ -31,6 +31,7 @@
 #include "cia/Cia.h"
 #include "cpu/Cpu.h"
 #include "Controls.h"
+#include "expansion/RamExpansion.h"
 #include "IoArea.h"
 #include "Mmu.h"
 #include "SerialDevice.h"
@@ -61,6 +62,9 @@ public:
 	void setModel ( Model model ) noexcept;
 	void setCiaModel ( CiaModel model ) noexcept;
 
+	// The later one, it has the newer CIAs
+	[[ nodiscard ]] bool isC64C () const noexcept						{	return ciaModel == CiaModel::mos8521;	}
+
 	// Sets the CIAs' clocks to a random time at every reset, zero = always the same
 	void setTodPowerOnSeed ( uint32_t seed ) noexcept;
 
@@ -74,6 +78,9 @@ public:
 
 	// nullptr = pulls it out. Only while the machine is off, and before the sound chips are in
 	void setCartridge ( Cartridge* cartridge ) noexcept;
+
+	// Next to the cartridge, the same applies
+	void setRamExpansion ( RamExpansion* expansion ) noexcept;
 
 	// The disk drive, nullptr = nothing is connected. Only while the machine is off
 	void setSerialDevice ( SerialDevice* device ) noexcept;
@@ -113,7 +120,19 @@ public:
 	//
 	void setIrq ( bool state ) noexcept;
 	void triggerNmi () noexcept											{	cpu.triggerNmi ();	}
-	void setBusAvailable ( bool state ) noexcept;
+
+	/**
+	* @param isLate the video chip pulls the line so late in this cycle that a RAM expansion doesn't notice it yet
+	*/
+	void setBusAvailable ( bool state, bool isLate = false ) noexcept;
+
+	// A RAM expansion wants the bus for itself, but the video chip still comes first
+	void setDma ( bool isActive ) noexcept;
+
+	// How many cycles ago has the video chip asked for the bus? Negative = it doesn't want it
+	[[ nodiscard ]] int getBusTakenAge () const noexcept				{	return isBusAvailable ? -1 : int ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) - busTakenCycle );	}
+	[[ nodiscard ]] bool isBusTakenLate () const noexcept				{	return isBusLate;	}
+
 	void setLightpen ( bool isHigh ) noexcept;
 	void setVideoBank ( uint16_t address, bool isByDirection ) noexcept	{	videoChip->setMemoryBank ( address, isByDirection );	}
 
@@ -169,6 +188,18 @@ private:
 		Machine&	machine;
 	};
 
+	// $DE00 and $DF00 with a RAM expansion
+	class ExpansionPage final : public Bank
+	{
+	public:
+		RamExpansion*	expansion = nullptr;
+		Cartridge*		cartridge = nullptr;
+		Bank*			openBus = nullptr;
+
+		void poke ( uint16_t address, uint8_t value ) noexcept override;
+		[[ nodiscard ]] uint8_t peek ( uint16_t address ) noexcept override;
+	};
+
 	EventScheduler	eventScheduler;
 
 	ControlsConnection	controlsConnection { *this };
@@ -191,18 +222,27 @@ private:
 	std::array<std::unique_ptr<SidPage>, 16>	sidPages;
 	fm::SoundExpander*	soundExpander = nullptr;
 	Cartridge*			cartridge = nullptr;
+	RamExpansion*		ramExpansion = nullptr;
+	ExpansionPage		expansionPage;
 	SerialDevice*		serialDevice = nullptr;
 	TapeDevice*			tapeDevice = nullptr;
 
 	double	clockFrequency;
 
+	CiaModel	ciaModel = CiaModel::mos6526;
+
 	int		numIrqs = 0;	// sources that ask for one
 	bool	isBusAvailable = true;
+	bool	isDmaActive = false;
+
+	event_clock_t	busTakenCycle = 0;
+	bool			isBusLate = false;
 
 	uint16_t		lastIrqCycles = 0;
 	event_clock_t	irqStart = 0;
 
 	void connectBanks () noexcept;
+	void connectExpansionPort () noexcept;
 };
 //-----------------------------------------------------------------------------
 

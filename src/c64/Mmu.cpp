@@ -25,10 +25,16 @@
 #include <bit>
 #include <utility>
 
+#include "expansion/RamExpansion.h"
 #include "IoArea.h"
 
 namespace libUltra64::c64
 {
+
+// The REU can wait for a write to this one
+constexpr uint16_t	triggerAddress = 0xFF00;
+
+//-----------------------------------------------------------------------------
 
 Mmu::Mmu ( EventScheduler& scheduler, IoArea& io ) noexcept
 	: eventScheduler ( scheduler )
@@ -87,6 +93,15 @@ bool Mmu::isHighRom ( const size_t address ) const noexcept
 
 void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 {
+	if ( address == triggerAddress && trigger != Trigger::off )
+	{
+		// Some instructions write twice, but by then the CPU has lost the bus
+		if ( trigger == Trigger::fired )
+			return;
+
+		ramExpansion->trigger ();
+	}
+
 	if ( isIoVisible () && address >> 12 == 0xD )
 	{
 		ioArea.poke ( address, value );
@@ -103,11 +118,7 @@ void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 		if ( ! isRam )
 			return;
 
-		if ( ram[ address ] != value )
-		{
-			videoChip->beforeWrite ( address, value );
-			ram[ address ] = value;
-		}
+		changeRam ( address, value );
 		return;
 	}
 
@@ -123,6 +134,32 @@ void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 
 	// The CPU keeps the value to itself, the RAM gets what's on the bus
 	ram[ address ] = getLastReadByte ();
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::changeRam ( const uint16_t address, const uint8_t value ) noexcept
+{
+	if ( ram[ address ] == value )
+		return;
+
+	videoChip->beforeWrite ( address, value );
+	ram[ address ] = value;
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::writeDma ( const uint16_t address, const uint8_t value ) noexcept
+{
+	if ( isPort ( address ) || address == triggerAddress )
+		changeRam ( address, value );
+	else
+		cpuWrite ( address, value );
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::setTrigger ( const Trigger state ) noexcept
+{
+	if ( std::exchange ( trigger, state ) != state )
+		updateWriteMap ( triggerAddress >> 8 );
 }
 //-----------------------------------------------------------------------------
 
@@ -193,7 +230,9 @@ void Mmu::updateWriteMap ( const size_t page ) noexcept
 	const auto	isIo = isIoVisible () && page >> 4 == 0xD;
 	const auto	isCartridge = isUltimax () ? page >= 0x10 : slot.wantsWrites && isLowRom ( page << 8 );
 
-	writeMap[ page ] = isIo || isCartridge || isWatched ( page ) ? nullptr : &ram[ page << 8 ];
+	const auto	isTrigger = trigger != Trigger::off && page == triggerAddress >> 8;
+
+	writeMap[ page ] = isIo || isCartridge || isTrigger || isWatched ( page ) ? nullptr : &ram[ page << 8 ];
 }
 //-----------------------------------------------------------------------------
 
