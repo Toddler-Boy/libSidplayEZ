@@ -59,7 +59,10 @@ public:
 	//
 
 	// Port B: the head's motor in the lowest two bits, the disk's motor, the LED, and the speed zone in bits 5 and 6
-	void setControl ( uint8_t value ) noexcept;
+	/**
+	* @return where the head's motor pulls it, -1 = outwards, 1 = inwards, even if it can't go any further
+	*/
+	int setControl ( uint8_t value ) noexcept;
 	void setWriteByte ( uint8_t value ) noexcept;
 	void setByteReadyEnabled ( bool isEnabled ) noexcept;
 	void setWriting ( bool isWriting ) noexcept;
@@ -161,7 +164,7 @@ private:
 
 	void catchUp ( event_clock_t ticks ) noexcept;
 	void lookAhead () noexcept;
-	void step ( int coils ) noexcept;
+	int step ( int coils ) noexcept;
 	void moveTo ( int newSide, int newHalfTrack ) noexcept;
 
 	[[ nodiscard ]] GcrDisk::Track& getTrack () const noexcept	{	return disk->getTrack ( side, halfTrack );	}

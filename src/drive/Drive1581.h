@@ -77,10 +77,28 @@ private:
 		Drive1581&	drive;
 	};
 
+	class Head final : public FloppyController::Head
+	{
+	public:
+		explicit Head ( Drive1581& _drive ) noexcept : drive ( _drive )	{}
+
+		// It has a sensor for the first track, so it never hits the stop
+		void moved ( const event_clock_t cycle, const bool isInwards ) noexcept override
+		{
+			constexpr auto	lastTrack = 79.0f;
+
+			drive.reportHead ( cycle, isInwards, false, float ( drive.controller.getHeadTrack () ) / lastTrack );
+		}
+
+	private:
+		Drive1581&	drive;
+	};
+
 	Memory				memory;
+	Head				head { *this };
 	CiaConnection		ciaConnection { *this };
 	c64::Cia			cia { eventScheduler, ciaConnection };
-	FloppyController	controller { eventScheduler, FloppyController::Model::wd1772 };
+	FloppyController	controller { eventScheduler, FloppyController::Model::wd1772, &head };
 
 	// Drive
 	void resetChips () noexcept override;

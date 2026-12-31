@@ -59,6 +59,22 @@ public:
 		bool	isError = false;	// it's blinking because of one, not because the drive is busy
 	};
 
+	// Hears every step of the head, while the drive runs
+	class HeadListener
+	{
+	public:
+		/**
+		* @param ticks when it happens
+		* @param isInwards to a higher track
+		* @param hasHitStop it wants to go further than it can
+		* @param depth where it is, 0 = on the outermost track, 1 = on the innermost one with data
+		*/
+		virtual void headMoved ( event_clock_t ticks, bool isInwards, bool hasHitStop, float depth ) noexcept = 0;
+
+	protected:
+		~HeadListener () = default;
+	};
+
 	using Lines = c64::SerialDevice::Lines;
 
 	// All drives count the time in the cycles of the fastest one
@@ -96,6 +112,11 @@ public:
 	[[ nodiscard ]] Disk* getDisk () const noexcept		{	return disk.get ();	}
 
 	[[ nodiscard ]] Status getStatus () const noexcept;
+
+	/**
+	* @param newListener nullptr = nobody
+	*/
+	void setHeadListener ( HeadListener* newListener ) noexcept	{	headListener = newListener;	}
 
 	//
 	// For the bus
@@ -162,6 +183,8 @@ protected:
 	*/
 	void setLed ( bool isOn, bool isBlinking ) noexcept;
 
+	void reportHead ( event_clock_t cycle, bool isInwards, bool hasHitStop, float depth ) noexcept;
+
 	// The levels in this cycle, with everybody else
 	[[ nodiscard ]] Lines getBusLines () noexcept	{	return bus->getLinesAt ( toTicks ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) ) );	}
 
@@ -176,6 +199,7 @@ protected:
 private:
 	Bus*					bus = nullptr;
 	std::unique_ptr<Disk>	disk;
+	HeadListener*			headListener = nullptr;
 
 	// The CPU looks at the event after its own, so there always has to be one
 	EventCallback<Drive>	idleEvent { *this, &Drive::idle };

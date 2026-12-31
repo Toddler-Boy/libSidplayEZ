@@ -67,9 +67,10 @@ constexpr uint16_t	firstChecksum = 0xFFFF;
 
 //-----------------------------------------------------------------------------
 
-FloppyController::FloppyController ( EventScheduler& scheduler, const Model _model ) noexcept
+FloppyController::FloppyController ( EventScheduler& scheduler, const Model _model, Head* const _head ) noexcept
 	: eventScheduler ( scheduler )
 	, model ( _model )
+	, head ( _head )
 {
 }
 //-----------------------------------------------------------------------------
@@ -312,7 +313,12 @@ bool FloppyController::advance () noexcept
 			}
 
 			if ( hasMotor )
+			{
 				headTrack = std::min ( headTrack + ( isInwards ? 1 : -1 ), MfmDisk::maxTracks - 1 );
+
+				if ( head )
+					head->moved ( time, isInwards );
+			}
 
 			if ( disk )
 				hasNewDisk = false;

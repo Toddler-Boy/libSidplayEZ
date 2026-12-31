@@ -42,7 +42,23 @@ public:
 		wd1772,
 	};
 
-	FloppyController ( EventScheduler& scheduler, Model model ) noexcept;
+	// Moves the head
+	class Head
+	{
+	public:
+		/**
+		* @param cycle when it happens, that can be before now
+		*/
+		virtual void moved ( event_clock_t cycle, bool isInwards ) noexcept = 0;
+
+	protected:
+		~Head () = default;
+	};
+
+	/**
+	* @param head nullptr = somebody else moves it
+	*/
+	FloppyController ( EventScheduler& scheduler, Model model, Head* head = nullptr ) noexcept;
 
 	void reset () noexcept;
 
@@ -124,6 +140,7 @@ private:
 
 	EventScheduler&	eventScheduler;
 	const Model		model;
+	Head* const		head;
 
 	MfmDisk*	disk = nullptr;
 	bool		hasNewDisk = true;

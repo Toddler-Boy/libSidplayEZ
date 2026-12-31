@@ -356,14 +356,17 @@ void Mechanism::onByteReady () noexcept
 //-----------------------------------------------------------------------------
 
 // The head's motor has four coils, it only follows to the next one
-void Mechanism::step ( const int coils ) noexcept
+int Mechanism::step ( const int coils ) noexcept
 {
 	const auto	distance = ( coils - halfTrack ) & 3;
 
 	if ( distance != 1 && distance != 3 )
-		return;
+		return 0;
 
-	moveTo ( side, std::clamp ( halfTrack + ( distance == 1 ? 1 : -1 ), 0, GcrDisk::numHalfTracks - 1 ) );
+	const auto	direction = distance == 1 ? 1 : -1;
+	moveTo ( side, std::clamp ( halfTrack + direction, 0, GcrDisk::numHalfTracks - 1 ) );
+
+	return direction;
 }
 //-----------------------------------------------------------------------------
 
@@ -382,7 +385,7 @@ void Mechanism::moveTo ( const int newSide, const int newHalfTrack ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Mechanism::setControl ( const uint8_t value ) noexcept
+int Mechanism::setControl ( const uint8_t value ) noexcept
 {
 	const auto	now = toTicks ( getCycle () + 1 );
 
@@ -395,14 +398,15 @@ void Mechanism::setControl ( const uint8_t value ) noexcept
 	control = value;
 	hasNewByte = false;
 
-	if ( isMotorOn () )
-		step ( value & 3 );
+	const auto	direction = isMotorOn () ? step ( value & 3 ) : 0;
 
 	if ( isMotorOn () && ! wasMotorOn )
 		state.time = now;
 
 	if ( isMotorOn () != wasMotorOn || hasNewZone || halfTrack != oldHalfTrack )
 		lookAhead ();
+
+	return direction;
 }
 //-----------------------------------------------------------------------------
 

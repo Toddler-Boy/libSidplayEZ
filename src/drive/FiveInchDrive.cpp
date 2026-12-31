@@ -168,7 +168,16 @@ void FiveInchDrive::DiskConnection::writePortB ( const uint8_t pins ) noexcept
 	// Where the ROM waits for something to do, there it also blinks. The same in a 1541 and a 1571
 	constexpr auto	afterBlinking = 0xEC9B;
 
-	drive.mechanism.setControl ( pins );
+	const auto	oldHalfTrack = drive.mechanism.getHalfTrack ();
+
+	if ( const auto direction = drive.mechanism.setControl ( pins ); direction != 0 )
+	{
+		constexpr auto	lastHalfTrack = 34.0f * 2.0f;
+
+		const auto	halfTrack = drive.mechanism.getHalfTrack ();
+		drive.reportHead ( drive.eventScheduler.getTime ( EVENT_CLOCK_PHI2 ), direction > 0, halfTrack == oldHalfTrack, float ( halfTrack ) / lastHalfTrack );
+	}
+
 	drive.setLed ( ( pins & 0x08 ) != 0, drive.cpu.getProgramCounter () == afterBlinking && drive.hasError () );
 }
 //-----------------------------------------------------------------------------

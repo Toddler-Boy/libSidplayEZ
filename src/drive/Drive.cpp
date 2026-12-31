@@ -173,6 +173,13 @@ void Drive::setLed ( const bool isOn, const bool isBlinking ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Drive::reportHead ( const event_clock_t cycle, const bool isInwards, const bool hasHitStop, const float depth ) noexcept
+{
+	if ( headListener )
+		headListener->headMoved ( toTicks ( cycle ), isInwards, hasHitStop, std::min ( depth, 1.0f ) );
+}
+//-----------------------------------------------------------------------------
+
 Drive::Status Drive::getStatus () const noexcept
 {
 	return { .isMotorOn = isMotorOn (), .track = getTrack (), .ticks = endTicks, .ledTicks = ledTicks + ( isLedOn ? std::max<event_clock_t> ( endTicks - ledStart, 0 ) : 0 ), .isError = isLedBlinking && hasError () };
