@@ -54,6 +54,7 @@ void Mmu::reset () noexcept
 
 	cpuPort.reset ();
 	updateMaps ();
+	updateTapeLines ();
 }
 //-----------------------------------------------------------------------------
 
@@ -62,7 +63,7 @@ uint8_t Mmu::readOther ( const uint16_t address ) noexcept
 	switch ( address )
 	{
 		case 0:		return cpuPort.readDirection ();
-		case 1:		return cpuPort.readData ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) );
+		case 1:		return cpuPort.readData ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ), tapeDevice && tapeDevice->isButtonDown () );
 		default:	break;
 	}
 
@@ -118,9 +119,20 @@ void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 		cpuPort.writeData ( value, now );
 
 	updateMaps ();
+	updateTapeLines ();
 
 	// The CPU keeps the value to itself, the RAM gets what's on the bus
 	ram[ address ] = getLastReadByte ();
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::updateTapeLines () noexcept
+{
+	if ( ! tapeDevice )
+		return;
+
+	tapeDevice->setMotor ( cpuPort.isTapeMotorOn () );
+	tapeDevice->setWriteLine ( cpuPort.isTapeWriteLineHigh () );
 }
 //-----------------------------------------------------------------------------
 

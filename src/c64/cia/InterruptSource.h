@@ -58,6 +58,8 @@ public:
 	void trigger ( Source source ) noexcept;
 	void setMask ( uint8_t value ) noexcept;
 
+	[[ nodiscard ]] bool isSet ( const Source source ) const noexcept	{	return ( flags & source ) != 0;	}
+
 	// Reading the register acknowledges the interrupts
 	[[ nodiscard ]] uint8_t clear () noexcept;
 

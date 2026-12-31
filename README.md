@@ -8,6 +8,7 @@ A Commodore 64 as a library: the machine itself, and a player for its music. It'
 - MOS 6581 and 8580, up to 15 of them, with the filters calculated from their circuits
 - No two 6581s sound alike: capacitors, filter curve, distortion, leakage and more can be set, even while it plays
 - The FM chip (YM3812) of the SFX Sound Expander
+- The Datasette, down to the pulses on the tape: all turbo loaders work, and it can record. The files are .tap and .t64
 - Cartridges, from plain ROMs to the ones with flash memory and freezers
 - Up to four disk drives, 1541, 1571 or 1581, each with its own 6502, down to the bits on the disk. Fast loaders and copy protections work. The files are .d64, .g64, .d71, .g71 and .d81
 
@@ -45,6 +46,7 @@ It needs C++23, clang and a CPU with SSE4.2 or NEON. There is nothing to configu
 | --- | --- |
 | `src` | `EventScheduler` keeps the time, `Mixer` puts the sound together |
 | `src/c64` | the C64: `Machine`, `Mmu`, `cpu`, `cia`, `vic`, `cartridge` |
+| `src/tape` | the Datasette: `Tape` has the pulses, `T64` the programs from its files |
 | `src/drive` | the disk drives: `SerialBus` connects them, `Drive` makes all of them, `FiveInchDrive` and `Drive1581` are what's behind it. `Mechanism` and `FloppyController` are between the head and the CPU, `Disk` has the files |
 | `src/sid` | the SIDs: `Chip`, `Settings`, voices and filters |
 | `src/fm` | the Sound Expander |

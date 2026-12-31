@@ -83,6 +83,9 @@ public:
 	// The FLAG pin has gone low
 	void setFlag () noexcept	{	interruptSource.trigger ( InterruptSource::flag );	}
 
+	// Nobody has read the register since the last one
+	[[ nodiscard ]] bool isFlagSet () const noexcept	{	return interruptSource.isSet ( InterruptSource::flag );	}
+
 	// The levels it puts on the lines
 	[[ nodiscard ]] Connection::Ports getOutputs () const noexcept	{	return { getPortA (), getPortB () };	}
 

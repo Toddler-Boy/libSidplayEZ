@@ -51,9 +51,15 @@ public:
 
 	[[ nodiscard ]] uint8_t readDirection () const noexcept	{	return direction;	}
 
-	[[ nodiscard ]] uint8_t readData ( const event_clock_t now ) noexcept
+	/**
+	* @param isTapeButtonDown pulls down bit 4
+	*/
+	[[ nodiscard ]] uint8_t readData ( const event_clock_t now, const bool isTapeButtonDown ) noexcept
 	{
 		auto	value = dataRead;
+
+		if ( isTapeButtonDown && ! ( direction & 0x10 ) )
+			value &= uint8_t ( ~0x10 );
 
 		if ( ! ( direction & 0x40 ) )
 			value = uint8_t ( ( value & ~0x40 ) | floating6.read ( now ) );
@@ -90,6 +96,10 @@ public:
 		data = value;
 		update ();
 	}
+
+	// Bits 5 and 3 go to the tape recorder. The motor runs while its line isn't high
+	[[ nodiscard ]] bool isTapeMotorOn () const noexcept		{	return ( direction & data & 0x20 ) == 0;	}
+	[[ nodiscard ]] bool isTapeWriteLineHigh () const noexcept	{	return ( ( data | ~direction ) & 0x08 ) != 0;	}
 
 	// LORAM, HIRAM and CHAREN
 	[[ nodiscard ]] uint8_t getMemoryLines () const noexcept	{	return ( data | ~direction ) & 7;	}

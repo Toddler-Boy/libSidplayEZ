@@ -34,6 +34,7 @@
 #include "IoArea.h"
 #include "Mmu.h"
 #include "SerialDevice.h"
+#include "TapeDevice.h"
 #include "VideoChip.h"
 
 namespace libUltra64::sid { class Chip; }
@@ -77,6 +78,9 @@ public:
 	// The disk drive, nullptr = nothing is connected. Only while the machine is off
 	void setSerialDevice ( SerialDevice* device ) noexcept;
 
+	// The tape recorder, nullptr = nothing is connected
+	void setTapeDevice ( TapeDevice* device ) noexcept;
+
 	// All but the CPU, that one starts with resetCpu ()
 	void reset () noexcept;
 	void resetCpu () noexcept											{	cpu.reset ();	}
@@ -116,6 +120,13 @@ public:
 	// Port A of the second CIA: 1 in bits 3 to 5 pulls down attention, clock and data. The last two come back in bits 6 and 7
 	void writeSerialPort ( uint8_t pins ) noexcept;
 	[[ nodiscard ]] uint8_t readSerialPort ( uint8_t pins ) noexcept;
+
+	/**
+	* The tape's signal goes low
+	*
+	* @return the C64 has looked at the one before
+	*/
+	bool pulseTape () noexcept;
 
 	[[ nodiscard ]] const Controls& getControls () const noexcept		{	return controls;	}
 	[[ nodiscard ]] const ColorRam& getColorRam () const noexcept		{	return colorRam;	}
@@ -181,6 +192,7 @@ private:
 	fm::SoundExpander*	soundExpander = nullptr;
 	Cartridge*			cartridge = nullptr;
 	SerialDevice*		serialDevice = nullptr;
+	TapeDevice*			tapeDevice = nullptr;
 
 	double	clockFrequency;
 

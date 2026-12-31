@@ -32,6 +32,7 @@
 #include "cpu/CpuMemory.h"
 #include "CpuPort.h"
 #include "Roms.h"
+#include "TapeDevice.h"
 #include "VideoChip.h"
 
 namespace libUltra64::c64
@@ -78,6 +79,9 @@ public:
 	void setCartridge ( Cartridge* cartridge ) noexcept;
 	void mapCartridge ( const Cartridge::Mapping& mapping ) noexcept;
 
+	// nullptr = nothing is connected
+	void setTapeDevice ( TapeDevice* const device ) noexcept	{	tapeDevice = device;	}
+
 	// The last byte the video chip has read, it's what the CPU gets from an address without a device
 	void setVideoChip ( VideoChip& chip ) noexcept				{	videoChip = &chip;	setWatchedPages ( {} );	}
 	[[ nodiscard ]] uint8_t getLastReadByte () const noexcept	{	return videoChip->getLastReadByte ();	}
@@ -100,6 +104,8 @@ private:
 	Cartridge::Mapping	slot;
 	bool				hasSlotChanged = false;
 
+	TapeDevice*	tapeDevice = nullptr;
+
 	PageSet		watchedPages = {};
 
 	VideoChip*	videoChip = nullptr;
@@ -120,6 +126,7 @@ private:
 	void mapChunks ( unsigned start, unsigned size, const uint8_t* source ) noexcept;
 
 	void updateMaps () noexcept;
+	void updateTapeLines () noexcept;
 	void updateVideoMap () noexcept;
 	void updateWriteMap ( size_t page ) noexcept;
 };

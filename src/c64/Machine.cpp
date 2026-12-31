@@ -76,6 +76,9 @@ void Machine::setModel ( const Model model ) noexcept
 
 	if ( serialDevice )
 		serialDevice->setClockFrequency ( clockFrequency );
+
+	if ( tapeDevice )
+		tapeDevice->setClockFrequency ( clockFrequency );
 }
 //-----------------------------------------------------------------------------
 
@@ -185,6 +188,26 @@ void Machine::setSerialDevice ( SerialDevice* const device ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Machine::setTapeDevice ( TapeDevice* const device ) noexcept
+{
+	tapeDevice = device;
+	mmu.setTapeDevice ( device );
+
+	if ( tapeDevice )
+		tapeDevice->setClockFrequency ( clockFrequency );
+}
+//-----------------------------------------------------------------------------
+
+bool Machine::pulseTape () noexcept
+{
+	const auto	isSeen = ! cia1.isFlagSet ();
+
+	cia1.setFlag ();
+
+	return isSeen;
+}
+//-----------------------------------------------------------------------------
+
 void Machine::writeSerialPort ( const uint8_t pins ) noexcept
 {
 	if ( ! serialDevice )
@@ -210,6 +233,9 @@ uint8_t Machine::readSerialPort ( const uint8_t pins ) noexcept
 
 void Machine::reset () noexcept
 {
+	if ( tapeDevice )
+		tapeDevice->reset ();
+
 	eventScheduler.reset ();
 
 	cia1.reset ();
