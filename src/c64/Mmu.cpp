@@ -64,6 +64,36 @@ void Mmu::reset () noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Mmu::writeRam ( const uint16_t address, const uint8_t value ) noexcept
+{
+	if ( isWatched ( address >> 8 ) )
+		changeRam ( address, value );
+	else
+		ram[ address ] = value;
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::writeRamWord ( const uint16_t address, const uint16_t value ) noexcept
+{
+	writeRam ( address, uint8_t ( value ) );
+	writeRam ( uint16_t ( address + 1 ), uint8_t ( value >> 8 ) );
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::fillRam ( const uint16_t start, const uint8_t value, const size_t size ) noexcept
+{
+	for ( auto i = size_t ( 0 ); i < size; ++i )
+		writeRam ( uint16_t ( start + i ), value );
+}
+//-----------------------------------------------------------------------------
+
+void Mmu::copyToRam ( const uint16_t start, const uint8_t* const source, const size_t size ) noexcept
+{
+	for ( auto i = size_t ( 0 ); i < size; ++i )
+		writeRam ( uint16_t ( start + i ), source[ i ] );
+}
+//-----------------------------------------------------------------------------
+
 uint8_t Mmu::readOther ( const uint16_t address ) noexcept
 {
 	switch ( address )
@@ -133,7 +163,7 @@ void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 	updateTapeLines ();
 
 	// The CPU keeps the value to itself, the RAM gets what's on the bus
-	ram[ address ] = getLastReadByte ();
+	changeRam ( address, getLastReadByte () );
 }
 //-----------------------------------------------------------------------------
 
@@ -284,7 +314,7 @@ void Mmu::mapCartridge ( const Cartridge::Mapping& mapping ) noexcept
 	if ( wasUltimaxVideo || isUltimaxVideo () )
 		updateVideoMap ();
 
-	if ( videoChip && wasUltimaxVideo != isUltimaxVideo () )
+	if ( videoChip && ( wasUltimaxVideo || isUltimaxVideo () ) )
 		videoChip->memoryChanged ();
 }
 //-----------------------------------------------------------------------------

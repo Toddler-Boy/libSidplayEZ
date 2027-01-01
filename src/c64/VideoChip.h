@@ -68,7 +68,7 @@ public:
 	*/
 	virtual void catchUp () noexcept = 0;
 
-	// The CPU is about to change a byte in the color RAM or in one of the pages from Mmu::setWatchedPages ()
+	// Somebody is about to change a byte in the color RAM or in one of the pages from Mmu::setWatchedPages ()
 	virtual void beforeWrite ( uint16_t address, uint8_t value ) noexcept = 0;
 
 	// What it has read last. That's still on the bus when the CPU reads from an address without a device

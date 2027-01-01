@@ -56,10 +56,10 @@ public:
 
 	// The RAM as it is, without ROMs or chips in front of it
 	[[ nodiscard ]] uint8_t readRam ( const uint16_t address ) const noexcept		{	return ram[ address ];	}
-	void writeRam ( const uint16_t address, const uint8_t value ) noexcept			{	ram[ address ] = value;	}
-	void writeRamWord ( const uint16_t address, const uint16_t value ) noexcept		{	writeWord ( &ram[ address ], value );	}
-	void fillRam ( const uint16_t start, const uint8_t value, const size_t size ) noexcept			{	std::fill_n ( &ram[ start ], size, value );		}
-	void copyToRam ( const uint16_t start, const uint8_t* const source, const size_t size ) noexcept	{	std::copy_n ( source, size, &ram[ start ] );	}
+	void writeRam ( uint16_t address, uint8_t value ) noexcept;
+	void writeRamWord ( uint16_t address, uint16_t value ) noexcept;
+	void fillRam ( uint16_t start, uint8_t value, size_t size ) noexcept;
+	void copyToRam ( uint16_t start, const uint8_t* source, size_t size ) noexcept;
 
 	// Patches in the ROMs, the next reset takes them out again
 	void installResetHook ( const uint16_t address ) noexcept	{	kernal.installResetHook ( address );	}

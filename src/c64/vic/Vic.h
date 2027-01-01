@@ -28,6 +28,7 @@
 #include <span>
 
 #include "../../EventScheduler.h"
+#include "../Mmu.h"
 #include "../VideoChip.h"
 #include "VicTiming.h"
 
@@ -41,7 +42,8 @@ class Machine;
 * For music without a picture there's FastVic
 *
 * It sleeps until it needs the bus or an interrupt, and catches up when the CPU changes something it can see.
-* So in between, the registers and the memory are always the same, and many cycles can be drawn at once
+* So in between, the registers and the memory are always the same, and many cycles can be drawn at once. Lines that look
+* like in the last frame aren't drawn at all
 */
 class Vic final : private Event, public VideoChip
 {
@@ -52,7 +54,7 @@ public:
 	void reset () noexcept override;
 
 	void setMemoryBank ( uint16_t address, bool isByDirection ) noexcept override;
-	void memoryChanged () noexcept override					{	watchMemory ();	}
+	void memoryChanged () noexcept override;
 	[[ nodiscard ]] uint8_t getLastReadByte () noexcept override;
 
 	void catchUp () noexcept override;
@@ -95,6 +97,15 @@ private:
 	// Bad lines are only possible in between
 	static constexpr auto	firstDmaLine = 0x30u;
 	static constexpr auto	lastDmaLine = 0xF7u;
+
+	// The upper border ends and the lower one starts with these, for 25 and 24 rows
+	static constexpr auto	openLine25 = 0x33u;
+	static constexpr auto	openLine24 = 0x37u;
+	static constexpr auto	closeLine25 = 0xFBu;
+	static constexpr auto	closeLine24 = 0xF7u;
+
+	// In every line
+	static constexpr auto	numRefreshs = 5;
 
 	enum InterruptFlag : uint8_t
 	{
@@ -141,7 +152,6 @@ private:
 		uint16_t	memoryBank = 0;
 		uint16_t	nextMemoryBank = 0;
 		uint8_t		lastReadByte = 0;		// in the first half of the cycle
-		uint8_t		lastRegisterByte = 0xFF;	// what went through a register in the second one
 		uint8_t		refreshCounter = 0;
 
 		// Interrupts
@@ -243,6 +253,107 @@ private:
 		uint64_t	kinds;
 	};
 
+	/**
+	* All a line depends on when it starts, apart from the memory. What makes no difference to it stays 0, a sprite that
+	* isn't on this line for example. It gets compared byte by byte, so there can't be any gaps
+	*/
+	struct LineStart final
+	{
+		// Only of the sprites on this line
+		std::array<uint32_t, numSprites>	spriteShift = {};
+		std::array<uint32_t, numSprites>	spriteData = {};
+		std::array<uint16_t, numSprites>	spriteX = {};
+		std::array<uint8_t, numSprites>		spriteColors = {};
+		std::array<uint8_t, numSprites>		spritePixel = {};
+		std::array<uint8_t, numSprites>		spritePointer = {};
+		std::array<uint8_t, numSprites>		mc = {};
+		std::array<uint8_t, numSprites>		mcBase = {};
+		uint8_t		expansionFlipFlops = 0;
+		uint8_t		expandedY = 0;
+		uint8_t		expandedX = 0;
+		uint8_t		multicolor = 0;
+		uint8_t		priority = 0;
+		uint8_t		spriteDma = 0;
+		uint8_t		spriteDisplay = 0;
+		uint8_t		spritesStarting = 0;
+		uint8_t		spritesPending = 0;
+		uint8_t		spritesActive = 0;
+		uint8_t		spritesHalted = 0;
+		uint8_t		spriteExpansionFlipFlops = 0;
+		uint8_t		spritePixelFlipFlops = 0;
+		uint8_t		spriteSpriteCollisions = 0;
+		uint8_t		spriteBackgroundCollisions = 0;
+
+		// Registers
+		uint8_t		control = 0;
+		uint8_t		control2 = 0;
+		uint8_t		layout = 0;
+		std::array<uint8_t, 7>	registerColors = {};
+		bool		isRasterLineNext = false;
+
+		uint16_t	memoryBank = 0;
+		uint16_t	vcBase = 0;
+		uint8_t		rc = 0;
+		uint8_t		cyclesUntilBus = 0;
+		bool		isBusTaken = false;
+		bool		areBadLinesEnabled = false;
+		bool		isBadLine = false;
+		bool		isIdle = false;
+		bool		isVerticalBorder = false;
+		bool		willBeVerticalBorder = false;
+		bool		isBorder = false;
+		bool		wasBorder = false;
+
+		Graphics	fetched;
+		Graphics	next;
+		Graphics	shown;
+		uint8_t		xScroll = 0;
+		uint8_t		pixel = 0;
+		bool		pixelFlipFlop = false;
+
+		std::array<uint8_t, numColumns>	matrix = {};
+		std::array<uint8_t, numColumns>	colors = {};
+
+		// The line's first 8 pixels are drawn already, and the next ones are on their way
+		std::array<uint8_t, 8>	firstPixels = {};
+		std::array<uint8_t, 8>	cyclePixels = {};
+
+		[[ nodiscard ]] uint8_t getSprites () const noexcept	{	return spriteDma | spriteDisplay | spritesStarting | spritesPending | spritesActive;	}
+	};
+
+	// What others notice in a cycle of a line: bits 0 to 3 are an InterruptFlag, the others are the bus
+	struct Signal final
+	{
+		static constexpr uint8_t	takesBus = 0x10;
+		static constexpr uint8_t	returnsBus = 0x20;
+		static constexpr uint8_t	isLate = 0x40;
+
+		uint8_t	cycle = 0;		// from the line's start
+		uint8_t	flags = 0;
+	};
+
+	/**
+	* A line of the last frame. If it starts the same way again and nobody has written to the pages it was made of, it
+	* looks the same and sends the same signals. It ends the way the next one starts
+	*/
+	struct KeptLine final
+	{
+		LineStart		start;
+		event_clock_t	time = 0;			// when it started
+		uint64_t		pages = 0;			// one bit for each in the memory bank
+		uint8_t			colorPages = 0;		// the same for the color RAM
+
+		static constexpr auto	maxSignals = 12;
+		std::array<Signal, maxSignals>	signals;
+		uint8_t			numSignals = 0;
+
+		uint8_t			spriteSpriteCollisions = 0;		// at its end
+		uint8_t			spriteBackgroundCollisions = 0;
+
+		bool	isValid = false;
+		bool	isInBothPictures = false;
+	};
+
 	State	s;
 
 	const VicTiming*	timing = nullptr;
@@ -251,6 +362,9 @@ private:
 
 	// The last cycle that was clocked
 	event_clock_t	clockedTime = 0;
+
+	// Behind the closed border it doesn't matter what's in the memory
+	event_clock_t	blindUntil = 0;
 
 	bool	isInterruptActive = false;
 	bool	isBusTaken = false;
@@ -261,19 +375,102 @@ private:
 	unsigned	matrixBusEnd = 0;
 	unsigned	spriteDmaStart = 0;
 
+	// From this one on a sprite can be drawn in the line it starts in
+	unsigned	spriteDisplayX = 0;
+
+	std::array<unsigned, numSprites>	spriteFetchStart = {};
+
 	Palette		palette;
 
-	std::array<std::array<uint8_t, 65 * 8 * 312>, 2>	pictures = {};
+	static constexpr auto	maxLines = 312;
+
+	std::array<std::array<uint8_t, 65 * 8 * maxLines>, 2>	pictures = {};
 	unsigned	drawnPicture = 0;
+
+	// Rows that are completely in one color have it here, all others mixedColors
+	static constexpr auto	mixedColors = uint8_t ( 0xFF );
+	std::array<std::array<uint8_t, maxLines>, 2>	rowColors;
 	uint32_t	pictureNumber = 0;
 
+	// Lines start and end in this cycle here, then the one before is complete and a new frame has started
+	static constexpr auto	lineStart = 1u;
+
+	std::array<KeptLine, maxLines>	lines;
+	KeptLine*	recordedLine = nullptr;		// gets drawn right now, nullptr = something has changed in the middle of it
+
+	// The beam is somewhere in a line that looks like in the last frame, but everything here is still at its start
+	bool		isKeepingLine = false;
+	unsigned	nextSignal = 0;
+
+	// From the start of a line to the present, where all signals are out already
+	bool		isDrawingAgain = false;
+
+	// The pages it can see since the frame has started, and the time of the last write to each of all pages
+	Mmu::PageSet	usedPages = {};
+	std::array<event_clock_t, 0x100>	pageWrites = {};
+
 	void event () noexcept override;
-	void clockUntil ( event_clock_t time ) noexcept;
+	void catchUpLines () noexcept;
+	void clockUntil ( event_clock_t time, bool canWaitInLine ) noexcept;
+	void clockSome ( unsigned maxCycles ) noexcept;
 	void clock () noexcept;
 
 	[[ nodiscard ]] unsigned getQuietCycles () const noexcept;
+
+	// All lines an enabled sprite starts in. They only compare 8 bits, so there can be two for each
+	template <typename Function>
+	void forSpriteLines ( Function&& function ) const noexcept
+	{
+		for ( auto i = size_t ( 0 ); i < numSprites; ++i )
+			if ( s.regs[ 0x15 ] >> i & 1 )
+				for ( auto line = unsigned ( s.regs[ i * 2 + 1 ] ); line < timing->numLines; line += 0x100 )
+					function ( line );
+	}
+
+	// Where the beam is in this moment, without catching up
+	struct Beam final
+	{
+		unsigned	line;
+		unsigned	cycle;
+	};
+
+	[[ nodiscard ]] Beam getBeam () const noexcept;
+	[[ nodiscard ]] bool hasNoEffect ( size_t reg, uint8_t value ) const noexcept;
+
+	/**
+	* What the CPU sends through a register in a cycle in which a sprite reads. Without the bus the sprite gets that
+	* instead of its data. One for each cycle of a line, the VIC takes it when it gets there
+	*/
+	struct RegisterByte final
+	{
+		event_clock_t	time = -1;
+		uint8_t			value = 0xFF;
+	};
+
+	std::array<RegisterByte, 65>	registerBytes;
+
+	void keepRegisterByte ( unsigned cycle, uint8_t value ) noexcept;
+	[[ nodiscard ]] uint8_t getRegisterByte ( unsigned cycle, event_clock_t time ) const noexcept	{	return registerBytes[ cycle ].time == time ? registerBytes[ cycle ].value : uint8_t ( 0xFF );	}
 	void wakeUp () noexcept;
+	void unsettle () noexcept;
 	void settle () noexcept;
+
+	// Lines that look like in the last frame
+	[[ nodiscard ]] uint8_t getStartingSprites () const noexcept;
+	[[ nodiscard ]] LineStart getLineStart () const noexcept;
+	[[ nodiscard ]] bool canKeepLine () noexcept;
+	void recordLine () noexcept;
+	[[ nodiscard ]] bool showsIdleData ( const LineStart& start ) const noexcept;
+	[[ nodiscard ]] bool isMemoryUnchanged ( const KeptLine& line ) const noexcept;
+	[[ nodiscard ]] static bool dependsOn ( const KeptLine& line, uint16_t address ) noexcept;
+	void recordSignal ( uint8_t flags ) noexcept;
+	void sendSignals ( unsigned cycles ) noexcept;
+	[[ nodiscard ]] unsigned getCyclesToSignal ( unsigned cycle ) const noexcept;
+	void drawLineAgain ( event_clock_t time ) noexcept;
+	void keepPixels ( KeptLine& line ) noexcept;
+	void keepLine () noexcept;
+	void keepSprites ( const KeptLine& line, const LineStart& end ) noexcept;
+	void fetchIdleSprites ( uint8_t sprites, event_clock_t time ) noexcept;
 
 	void setInterrupt ( InterruptFlag flag ) noexcept;
 	void updateInterrupts () noexcept;
@@ -281,6 +478,8 @@ private:
 
 	void startLine () noexcept;
 	void startFrame () noexcept;
+	void checkLine () noexcept;
+	[[ nodiscard ]] unsigned getRasterLine () const noexcept	{	return s.regs[ 0x12 ] | ( s.regs[ 0x11 ] & 0x80u ) << 1;	}
 	void checkRaster () noexcept;
 	void checkVerticalBorder () noexcept;
 	void checkSideBorders ( const VicCycle& cycle ) noexcept;
@@ -295,8 +494,15 @@ private:
 	[[ nodiscard ]] static bool isCharacterRom ( const uint16_t address, const uint16_t bank ) noexcept	{	return ( ( address | bank ) & 0x7000 ) == 0x1000;	}
 	void watch ( uint16_t bank, uint64_t pages ) noexcept;
 	void watchMemory () noexcept;
+	[[ nodiscard ]] static bool isColorRam ( const uint16_t address ) noexcept		{	return ( address & 0xFC00 ) == 0xD800;	}
+	[[ nodiscard ]] bool isInUse ( uint16_t address ) const noexcept;
+	void forgetPage ( uint16_t address ) noexcept;
+	[[ nodiscard ]] event_clock_t findBlindEnd () const noexcept;
 	[[ nodiscard ]] uint8_t readMemory ( uint16_t address ) const noexcept		{	return readMemory ( address, s.memoryBank );	}
 	[[ nodiscard ]] uint8_t readMemory ( uint16_t address, uint16_t bank ) const noexcept;
+
+	// For something that can get on the screen, the line depends on it
+	[[ nodiscard ]] uint8_t readForLine ( uint16_t address ) noexcept;
 	[[ nodiscard ]] uint16_t getGraphicsAddress ( uint8_t control ) const noexcept;
 	[[ nodiscard ]] uint8_t fetchFirstHalf ( const VicCycle& cycle ) noexcept;
 	[[ nodiscard ]] uint8_t fetchGraphicsByte () noexcept;
@@ -321,6 +527,9 @@ private:
 	void drawBorder ( Pixels& pixels ) noexcept;
 	void drawColors ( const Pixels& pixels ) noexcept;
 	void copyLine () noexcept;
+	void fillLine ( uint8_t color ) noexcept;
+	[[ nodiscard ]] unsigned getRow () const noexcept	{	return ( s.line + timing->numLines - timing->firstLine ) % timing->numLines;	}
+	void finishRow ( unsigned row ) noexcept;
 
 	// The fast way, when everything is settled. The result is the same
 	void updatePalette () noexcept;
@@ -332,6 +541,8 @@ private:
 	void drawSettledBorder ( Cell& cell ) noexcept;
 	void drawSettled ( const VicCycle& cycle ) noexcept;
 	[[ nodiscard ]] unsigned drawColumns ( unsigned maxColumns ) noexcept;
+	[[ nodiscard ]] bool isOnlyBorder () const noexcept;
+	[[ nodiscard ]] unsigned drawBorderLines ( unsigned maxCycles ) noexcept;
 };
 //-----------------------------------------------------------------------------
 

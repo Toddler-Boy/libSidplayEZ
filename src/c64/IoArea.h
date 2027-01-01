@@ -59,8 +59,13 @@ public:
 
 	sidinline void poke ( const uint16_t address, const uint8_t value ) noexcept override
 	{
+		auto&	color = ram[ address & 0x3FF ];
+
+		if ( color == ( value & 0xF ) )
+			return;
+
 		videoChip->beforeWrite ( address, value );
-		ram[ address & 0x3FF ] = value & 0xF;
+		color = value & 0xF;
 	}
 
 	[[ nodiscard ]] sidinline uint8_t peek ( const uint16_t address ) noexcept override		{	return ram[ address & 0x3FF ];	}

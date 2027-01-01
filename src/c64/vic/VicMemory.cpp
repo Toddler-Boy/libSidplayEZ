@@ -22,6 +22,9 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
+#include <bit>
+
 #include "../Machine.h"
 #include "Vic.h"
 
@@ -29,26 +32,59 @@ namespace libUltra64::c64
 {
 
 /**
-* From now on the CPU tells about its writes to these. They stay until the next frame, because what's on its way
-* through the chip can still come from the old ones
+* From now on the CPU tells about its writes to these. They stay for another frame, because its lines get compared with
+* the ones of this frame
 *
 * @param pages in the bank, one bit for each
 */
 void Vic::watch ( const uint16_t bank, uint64_t pages ) noexcept
 {
 	auto&	memory = machine.getMemory ();
-	auto	all = memory.getWatchedPages ();
-	auto&	watched = all[ bank >> 14 ];
 
 	// It sees the character ROM there
 	if ( ( bank & 0x4000 ) == 0 && memory.isCharacterRomVisible () )
 		pages &= ~uint64_t ( 0xFFFF0000 );
 
-	if ( ( watched & pages ) == pages )
+	usedPages[ bank >> 14 ] |= pages;
+
+	auto	all = memory.getWatchedPages ();
+	auto&	watched = all[ bank >> 14 ];
+
+	const auto	added = pages & ~watched;
+
+	if ( ! added )
 		return;
+
+	// Nobody knows when the last write to these was
+	for ( auto rest = added; rest; rest &= rest - 1 )
+		pageWrites[ size_t ( bank >> 8 | std::countr_zero ( rest ) ) ] = eventScheduler.getTime ( EVENT_CLOCK_PHI2 );
 
 	watched |= pages;
 	memory.setWatchedPages ( all );
+}
+//-----------------------------------------------------------------------------
+
+// Since the frame has started. All else only matters again after watch ()
+bool Vic::isInUse ( const uint16_t address ) const noexcept
+{
+	return isColorRam ( address ) || ( usedPages[ address >> 14 ] >> ( address >> 8 & 0x3F ) & 1 );
+}
+//-----------------------------------------------------------------------------
+
+void Vic::forgetPage ( const uint16_t address ) noexcept
+{
+	auto&	memory = machine.getMemory ();
+	auto	watched = memory.getWatchedPages ();
+
+	watched[ address >> 14 ] &= ~( 1ull << ( address >> 8 & 0x3F ) );
+	memory.setWatchedPages ( watched );
+}
+//-----------------------------------------------------------------------------
+
+void Vic::memoryChanged () noexcept
+{
+	pageWrites.fill ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) );
+	watchMemory ();
 }
 //-----------------------------------------------------------------------------
 
@@ -80,9 +116,59 @@ void Vic::watchMemory () noexcept
 }
 //-----------------------------------------------------------------------------
 
+/**
+* Only when the next lines are all behind the closed upper and lower border, without a sprite on them
+*
+* @return the time when something can come from the memory again, 0 = it can right now
+*/
+event_clock_t Vic::findBlindEnd () const noexcept
+{
+	const auto	canHaveBadLines = s.areBadLinesEnabled && s.line <= lastDmaLine;
+
+	if ( s.cyclesUntilSettled || s.isFrameStart || canHaveBadLines || ! isOnlyBorder () )
+		return 0;
+
+	auto	lines = timing->numLines;
+
+	auto waitForLine = [ & ] ( const unsigned line )
+	{
+		lines = std::min ( lines, line > s.line ? line - s.line : line + timing->numLines - s.line );
+	};
+
+	waitForLine ( firstDmaLine );
+	forSpriteLines ( waitForLine );
+
+	// The border can also open without any characters behind it
+	if ( s.regs[ 0x11 ] & 0x10 )
+	{
+		waitForLine ( openLine25 );
+		waitForLine ( openLine24 );
+	}
+
+	return clockedTime + lines * timing->cyclesPerLine - s.lineCycle;
+}
+//-----------------------------------------------------------------------------
+
 void Vic::beforeWrite ( const uint16_t address, const uint8_t value ) noexcept
 {
-	catchUp ();
+	if ( ! isInUse ( address ) )
+	{
+		forgetPage ( address );
+		return;
+	}
+
+	if ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) > blindUntil )
+	{
+		catchUpLines ();
+
+		if ( ! isKeepingLine || dependsOn ( lines[ s.line ], address ) )
+		{
+			catchUp ();
+			blindUntil = findBlindEnd ();
+		}
+	}
+
+	pageWrites[ address >> 8 ] = eventScheduler.getTime ( EVENT_CLOCK_PHI2 );
 
 	const auto	matrix = uint16_t ( ( s.regs[ 0x18 ] & 0xF0 ) << 6 );
 	const auto	isSpritePointer = ( address & 0xFFF8 ) == ( s.nextMemoryBank | matrix | 0x3F8 );
@@ -112,7 +198,8 @@ void Vic::setMemoryBank ( const uint16_t address, const bool isByDirection ) noe
 		s.memoryBank = address;
 
 	s.nextMemoryBank = address;
-	s.cyclesUntilSettled = 2;
+	unsettle ();
+	blindUntil = 0;
 
 	watchMemory ();
 }
@@ -124,6 +211,15 @@ uint8_t Vic::readMemory ( const uint16_t address, const uint16_t bank ) const no
 }
 //-----------------------------------------------------------------------------
 
+uint8_t Vic::readForLine ( const uint16_t address ) noexcept
+{
+	if ( recordedLine )
+		recordedLine->pages |= 1ull << ( address >> 8 );
+
+	return readMemory ( address );
+}
+//-----------------------------------------------------------------------------
+
 uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
 {
 	switch ( cycle.fetch )
@@ -132,7 +228,11 @@ uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
 		case fetchGraphics:	return s.graphics = fetchGraphicsByte ();
 
 		case fetchSpritePointer:
-			return s.sprites[ cycle.sprite ].pointer = readMemory ( uint16_t ( ( s.regs[ 0x18 ] & 0xF0 ) << 6 | 0x3F8 | cycle.sprite ) );
+		{
+			const auto	address = uint16_t ( ( s.regs[ 0x18 ] & 0xF0 ) << 6 | 0x3F8 | cycle.sprite );
+
+			return s.sprites[ cycle.sprite ].pointer = ( s.spriteDma >> cycle.sprite & 1 ) ? readForLine ( address ) : readMemory ( address );
+		}
 
 		case fetchSpriteData:
 		{
@@ -151,7 +251,7 @@ uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
 
 uint8_t Vic::fetchSpriteByte ( Sprite& sprite ) noexcept
 {
-	const auto	data = readMemory ( uint16_t ( sprite.pointer << 6 | sprite.mc ) );
+	const auto	data = readForLine ( uint16_t ( sprite.pointer << 6 | sprite.mc ) );
 
 	sprite.mc = ( sprite.mc + 1 ) & 0x3F;
 
@@ -166,7 +266,7 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 		return;
 
 	auto&	sprite = s.sprites[ cycle.sprite ];
-	auto	data = s.lastRegisterByte;
+	auto	data = getRegisterByte ( s.lineCycle, clockedTime );
 
 	if ( s.spriteDma >> cycle.sprite & 1 )
 	{
@@ -174,6 +274,8 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 
 		if ( ! s.cyclesUntilBus )
 			data = memory;
+		else
+			recordedLine = nullptr;
 	}
 
 	if ( cycle.fetch == fetchSpritePointer )
@@ -190,11 +292,15 @@ void Vic::fetchMatrixAndColor () noexcept
 		// The CPU still has the bus: no character, and the color comes from the byte the CPU wants to read
 		s.matrix[ s.column ] = 0xFF;
 		s.colors[ s.column ] = machine.getNextOpcode () & 0x0F;
+		recordedLine = nullptr;
 	}
 	else
 	{
-		s.matrix[ s.column ] = readMemory ( uint16_t ( ( s.regs[ 0x18 ] & 0xF0 ) << 6 | s.vc ) );
+		s.matrix[ s.column ] = readForLine ( uint16_t ( ( s.regs[ 0x18 ] & 0xF0 ) << 6 | s.vc ) );
 		s.colors[ s.column ] = machine.getColorRam ().read ( s.vc );
+
+		if ( recordedLine )
+			recordedLine->colorPages |= uint8_t ( 1 << ( s.vc >> 8 ) );
 	}
 }
 //-----------------------------------------------------------------------------
@@ -216,7 +322,7 @@ uint8_t Vic::fetchGraphicsByte () noexcept
 	const auto	control = s.regs[ 0x11 ];
 
 	if ( s.isIdle )
-		return readMemory ( ( ( timing->isOldChip ? control : s.oldControl ) & 0x40 ) ? 0x39FF : 0x3FFF );
+		return readForLine ( ( ( timing->isOldChip ? control : s.oldControl ) & 0x40 ) ? 0x39FF : 0x3FFF );
 
 	auto	address = getGraphicsAddress ( s.oldControl );
 
@@ -238,7 +344,7 @@ uint8_t Vic::fetchGraphicsByte () noexcept
 	s.column = uint8_t ( s.column + 1 );
 	s.vc = ( s.vc + 1 ) & 0x3FF;
 
-	return readMemory ( address );
+	return readForLine ( address );
 }
 //-----------------------------------------------------------------------------
 

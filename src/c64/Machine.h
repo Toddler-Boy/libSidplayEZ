@@ -119,6 +119,7 @@ public:
 	// What the chips signal
 	//
 	void setIrq ( bool state ) noexcept;
+	[[ nodiscard ]] bool isIrqActive () const noexcept					{	return numIrqs > 0;	}
 	void triggerNmi () noexcept											{	cpu.triggerNmi ();	}
 
 	/**

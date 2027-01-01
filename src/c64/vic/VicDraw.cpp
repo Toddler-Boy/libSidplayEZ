@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "../Machine.h"
 #include "Vic.h"
@@ -392,10 +393,30 @@ void Vic::drawColors ( const Pixels& pixels ) noexcept
 void Vic::copyLine () noexcept
 {
 	const auto	width = getPictureWidth ();
-	const auto	row = ( s.line + timing->numLines - timing->firstLine ) % timing->numLines;
+	const auto	row = getRow ();
 
 	std::copy_n ( s.linePixels.begin (), width, &pictures[ drawnPicture ][ size_t ( row ) * width ] );
+	rowColors[ drawnPicture ][ row ] = mixedColors;
 
+	finishRow ( row );
+}
+//-----------------------------------------------------------------------------
+
+// Most of the time it's still there from two frames ago
+void Vic::fillLine ( const uint8_t color ) noexcept
+{
+	const auto	width = getPictureWidth ();
+	const auto	row = getRow ();
+
+	if ( std::exchange ( rowColors[ drawnPicture ][ row ], color ) != color )
+		std::fill_n ( &pictures[ drawnPicture ][ size_t ( row ) * width ], width, color );
+
+	finishRow ( row );
+}
+//-----------------------------------------------------------------------------
+
+void Vic::finishRow ( const unsigned row ) noexcept
+{
 	if ( row + 1 == timing->numLines )
 	{
 		drawnPicture = 1 - drawnPicture;
@@ -674,8 +695,13 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 	const auto	addressMask = ( control & 0x40 ) ? 0x39FFu : 0x3FFFu;
 	const auto	border = s.colorTable[ borderColor ] * allPixels;
 
+	auto	pages = uint64_t ( 0 );
+	auto	colorPages = 0u;
+
 	auto read = [ & ] ( const unsigned address ) sidinline_lambda
 	{
+		pages |= 1ull << ( address >> 8 );
+
 		return memory.readVideo ( uint16_t ( address | bank ) );
 	};
 
@@ -687,7 +713,7 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 	};
 
 	const auto&	cycle = timing->cycles[ s.lineCycle ];
-	const auto	idleByte = read ( 0x3FFF & addressMask );
+	const auto	idleByte = s.isIdle ? read ( 0x3FFF & addressMask ) : uint8_t ( 0 );
 
 	auto	line = &s.linePixels[ s.linePosition ];
 
@@ -746,16 +772,117 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 			{
 				s.matrix[ s.column ] = read ( ( layout & 0xF0u ) << 6 | s.vc );
 				s.colors[ s.column ] = machine.getColorRam ().read ( s.vc );
+				colorPages |= 1u << ( s.vc >> 8 );
 			}
+		}
+
+		if ( recordedLine )
+		{
+			recordedLine->pages |= pages;
+			recordedLine->colorPages |= uint8_t ( colorPages );
 		}
 	}
 
 	s.lastReadByte = s.graphics;
-	s.lastRegisterByte = 0xFF;
 	s.lineCycle += columns;
 	s.linePosition += columns * 8;
 
 	return columns;
+}
+//-----------------------------------------------------------------------------
+
+// Nothing else can happen in this line, whatever the VIC still has on its way is the border already
+bool Vic::isOnlyBorder () const noexcept
+{
+	if ( ! s.isVerticalBorder || ! s.willBeVerticalBorder || ! s.isBorder || ! s.wasBorder || ! s.isIdle || s.isBadLine )
+		return false;
+
+	if ( s.spriteDma | s.spriteDisplay | s.spritesPending | s.spritesActive | s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel )
+		return false;
+
+	// One that starts here is already on its way
+	for ( auto i = size_t ( 0 ); i < numSprites; ++i )
+		if ( s.sprites[ i ].mc != s.sprites[ i ].mcBase || ( ( s.regs[ 0x15 ] >> i & 1 ) && s.regs[ i * 2 + 1 ] == uint8_t ( s.line ) ) )
+			return false;
+
+	return true;
+}
+//-----------------------------------------------------------------------------
+
+/**
+* Whole lines in the closed upper and lower border, only at the start of a line
+*
+* @return how many cycles it has done, 0 = none because something else is going on
+*/
+unsigned Vic::drawBorderLines ( const unsigned maxCycles ) noexcept
+{
+	const auto	cyclesPerLine = timing->cyclesPerLine;
+
+	if ( maxCycles < cyclesPerLine || s.cyclesUntilSettled || s.isLightpenPending || isBusTaken || ! isOnlyBorder () )
+		return 0;
+
+	const auto	color = s.colorTable[ borderColor ];
+	const auto	pixels = color * allPixels;
+
+	auto	numCycles = 0u;
+
+	// The color may have changed in the line before, and a bit of that is still on its way
+	auto	isOneColor = std::memcmp ( &s.cyclePixels, &pixels, 8 ) == 0 && std::memcmp ( s.linePixels.data (), &pixels, 8 ) == 0;
+
+	do
+	{
+		if ( isOneColor )
+		{
+			fillLine ( color );
+		}
+		else
+		{
+			std::memcpy ( &s.linePixels[ 8 ], &s.cyclePixels, 8 );
+			std::fill ( s.linePixels.begin () + 16, s.linePixels.end (), color );
+			copyLine ();
+
+			isOneColor = true;
+		}
+
+		lines[ s.line ].isValid = false;
+
+		s.refreshCounter -= numRefreshs;
+		s.vc = s.vcBase;
+
+		s.lineCycle = 0;
+		startLine ();
+		checkLine ();
+
+		s.lineCycle = lineStart;
+
+		if ( s.isFrameStart )
+			startFrame ();
+
+		checkLine ();
+
+		numCycles += cyclesPerLine;
+	}
+	while ( numCycles + cyclesPerLine <= maxCycles && isOnlyBorder () );
+
+	//
+	// What's left behind by all the cycles
+	//
+	s.cyclePixels.fill ( color );
+	std::fill_n ( s.linePixels.begin (), 8, color );
+	s.linePosition = 8;
+
+	s.column = 0;
+	s.graphics = readMemory ( ( s.regs[ 0x11 ] & 0x40 ) ? 0x39FF : 0x3FFF );
+	s.shown = s.next = s.fetched;
+	s.pixelFlipFlop = ( s.xScroll & 1 ) == 0;
+	s.drawnColumn = 0;
+
+	fetchIdleSprites ( 0xFF, clockedTime + numCycles );
+
+	s.lastReadByte = fetchFirstHalf ( timing->cycles[ lineStart ] );
+	s.oldControl = s.regs[ 0x11 ];
+
+	return numCycles;
 }
 //-----------------------------------------------------------------------------
 

@@ -49,6 +49,10 @@ void Vic::setModel ( const Model model ) noexcept
 	matrixBusStart = find ( [] ( const VicCycle& cycle )	{	return cycle.has ( matrixBus );	} );
 	matrixBusEnd = matrixBusStart + unsigned ( std::count_if ( timing->cycles, timing->cycles + timing->cyclesPerLine, [] ( const VicCycle& cycle )	{	return cycle.has ( matrixBus );	} ) );
 	spriteDmaStart = find ( [] ( const VicCycle& cycle )	{	return cycle.has ( spriteDma );	} );
+	spriteDisplayX = timing->cycles[ find ( [] ( const VicCycle& cycle )	{	return cycle.has ( spriteDisplay );	} ) ].x;
+
+	for ( auto i = size_t ( 0 ); i < numSprites; ++i )
+		spriteFetchStart[ i ] = find ( [ i ] ( const VicCycle& cycle )	{	return cycle.fetch == fetchSpritePointer && cycle.sprite == i;	} );
 
 	reset ();
 }
@@ -69,38 +73,111 @@ void Vic::reset () noexcept
 	for ( auto i = uint8_t ( 0 ); i < 16; ++i )
 		s.colorTable[ i ] = i;
 
+	// Another model has longer rows
+	for ( auto& colors : rowColors )
+		colors.fill ( mixedColors );
+
+	for ( auto& line : lines )
+		line.isValid = false;
+
+	recordedLine = nullptr;
+	isKeepingLine = false;
+	isDrawingAgain = false;
+
+	usedPages = {};
+	pageWrites.fill ( -1 );
+	machine.getMemory ().setWatchedPages ( {} );
+
 	clockedTime = eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1;
+	blindUntil = 0;
+	registerBytes.fill ( {} );
 	wakeUp ();
 }
 //-----------------------------------------------------------------------------
 
 void Vic::event () noexcept
 {
-	clockUntil ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) );
-	eventScheduler.schedule ( *this, getQuietCycles () );
+	const auto	now = eventScheduler.getTime ( EVENT_CLOCK_PHI1 );
+
+	clockUntil ( now, true );
+	eventScheduler.schedule ( *this, isKeepingLine ? getCyclesToSignal ( unsigned ( now - clockedTime ) ) : getQuietCycles () );
 }
 //-----------------------------------------------------------------------------
 
 // Up to the cycle that's in its second half. Between two cycles, the next one's event is still to come
 void Vic::catchUp () noexcept
 {
-	clockUntil ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1 );
+	clockUntil ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1, false );
 }
 //-----------------------------------------------------------------------------
 
-void Vic::clockUntil ( const event_clock_t time ) noexcept
+// The same, but it can still be at the start of a line that's kept. Enough for everything that doesn't change the line
+void Vic::catchUpLines () noexcept
+{
+	clockUntil ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1, true );
+}
+//-----------------------------------------------------------------------------
+
+void Vic::clockUntil ( const event_clock_t time, const bool canWaitInLine ) noexcept
 {
 	while ( clockedTime < time )
 	{
-		if ( const auto columns = drawColumns ( unsigned ( time - clockedTime ) ) )
+		const auto	maxCycles = unsigned ( time - clockedTime );
+
+		if ( s.lineCycle == lineStart )
 		{
-			clockedTime += columns;
-			continue;
+			isKeepingLine = isKeepingLine || canKeepLine ();
+
+			if ( isKeepingLine )
+			{
+				sendSignals ( maxCycles );
+
+				if ( maxCycles >= timing->cyclesPerLine )
+				{
+					keepLine ();
+					continue;
+				}
+
+				if ( ! canWaitInLine )
+					drawLineAgain ( time );
+
+				return;
+			}
+
+			if ( const auto cycles = drawBorderLines ( maxCycles ) )
+			{
+				clockedTime += cycles;
+				continue;
+			}
 		}
 
-		clock ();
-		++clockedTime;
+		clockSome ( maxCycles );
 	}
+}
+//-----------------------------------------------------------------------------
+
+void Vic::clockSome ( const unsigned maxCycles ) noexcept
+{
+	if ( const auto columns = drawColumns ( maxCycles ) )
+	{
+		clockedTime += columns;
+		return;
+	}
+
+	clock ();
+	++clockedTime;
+}
+//-----------------------------------------------------------------------------
+
+// The last line of a frame goes on for another cycle
+Vic::Beam Vic::getBeam () const noexcept
+{
+	const auto	cyclesPerLine = timing->cyclesPerLine;
+	const auto	elapsed = unsigned ( std::max ( eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1 - clockedTime, event_clock_t ( 0 ) ) );
+	const auto	start = s.isFrameStart ? 0 : s.line * cyclesPerLine + s.lineCycle;
+	const auto	now = ( start + elapsed ) % ( timing->numLines * cyclesPerLine );
+
+	return { now == 0 ? timing->numLines - 1 : now / cyclesPerLine, now % cyclesPerLine };
 }
 //-----------------------------------------------------------------------------
 
@@ -109,6 +186,14 @@ void Vic::wakeUp () noexcept
 {
 	eventScheduler.cancel ( *this );
 	eventScheduler.schedule ( *this, 0, EVENT_CLOCK_PHI1 );
+}
+//-----------------------------------------------------------------------------
+
+// Something has changed that gets on the screen cycle by cycle, this line isn't like any other
+void Vic::unsettle () noexcept
+{
+	s.cyclesUntilSettled = 2;
+	recordedLine = nullptr;
 }
 //-----------------------------------------------------------------------------
 
@@ -138,7 +223,7 @@ unsigned Vic::getQuietCycles () const noexcept
 	};
 
 	if ( interrupts & rasterInterrupt )
-		waitForLine ( s.regs[ 0x12 ] | ( control & 0x80u ) << 1, 0 );
+		waitForLine ( getRasterLine (), 0 );
 
 	if ( s.isLightpenLow && ( interrupts & lightpenInterrupt ) )
 		waitForLine ( 0, 0 );
@@ -154,13 +239,21 @@ unsigned Vic::getQuietCycles () const noexcept
 		waitForLine ( next >= firstDmaLine && next <= lastDmaLine ? next : firstDmaLine + ( control & 7 ), matrixBusStart );
 	}
 
-	if ( s.regs[ 0x15 ] | s.spriteDma )
+	forSpriteLines ( [ & ] ( const unsigned line )
+	{
+		if ( line == s.line && s.lineCycle < spriteDmaStart )
+			quiet = std::min ( quiet, spriteDmaStart - s.lineCycle );
+		else
+			waitForLine ( line, spriteDmaStart );
+	} );
+
+	if ( s.spriteDma )
 	{
 		const auto	isBehindStart = s.lineCycle >= spriteDmaStart;
 
 		quiet = std::min ( quiet, spriteDmaStart + ( isBehindStart ? cyclesPerLine : 0 ) - s.lineCycle );
 
-		if ( s.spriteDma && ( isBehindStart || s.lineCycle < matrixBusStart ) )
+		if ( isBehindStart || s.lineCycle < matrixBusStart )
 		{
 			auto needsBus = [ this ] ( const unsigned cycle )	{	return ( timing->cycles[ cycle % timing->cyclesPerLine ].spriteBus & s.spriteDma ) != 0;	};
 
@@ -215,24 +308,22 @@ void Vic::clock () noexcept
 	// The second half
 	//
 	if ( s.lineCycle == 0 )
+	{
+		copyLine ();
 		startLine ();
+	}
 	else if ( s.lineCycle == 1 && s.isFrameStart )
 		startFrame ();
 
 	// These only change with the line or a register
 	if ( s.cyclesUntilSettled || s.lineCycle < 2 )
-	{
-		checkRaster ();
-		checkVerticalBorder ();
-		updateBadLine ();
-	}
+		checkLine ();
 
 	clockSprites ( cycle );
 	clockGraphics ( cycle );
 	clockBus ( cycle );
 
 	s.memoryBank = s.nextMemoryBank;
-	s.lastRegisterByte = 0xFF;
 	s.oldControl = s.regs[ 0x11 ];
 
 	if ( s.isLightpenPending )
@@ -249,8 +340,6 @@ void Vic::clock () noexcept
 // The last line of a frame goes on for another cycle, startFrame () ends it
 void Vic::startLine () noexcept
 {
-	copyLine ();
-
 	s.isFrameStart = s.line == timing->numLines - 1;
 
 	// The display can be enabled anywhere in the first line, this is the last chance
@@ -280,15 +369,23 @@ void Vic::startFrame () noexcept
 	if ( s.isLightpenLow )
 		latchLightpen ( true );
 
-	// What isn't in use anymore goes away here, everything new comes at once
-	machine.getMemory ().setWatchedPages ( {} );
+	// What wasn't in use in the last frame goes away here, everything new comes at once
+	machine.getMemory ().setWatchedPages ( std::exchange ( usedPages, {} ) );
 	watchMemory ();
+}
+//-----------------------------------------------------------------------------
+
+void Vic::checkLine () noexcept
+{
+	checkRaster ();
+	checkVerticalBorder ();
+	updateBadLine ();
 }
 //-----------------------------------------------------------------------------
 
 void Vic::checkRaster () noexcept
 {
-	const auto	isRasterLine = s.line == ( s.regs[ 0x12 ] | ( s.regs[ 0x11 ] & 0x80u ) << 1 );
+	const auto	isRasterLine = s.line == getRasterLine ();
 
 	if ( isRasterLine && ! s.wasRasterLine )
 		setInterrupt ( rasterInterrupt );
@@ -302,13 +399,13 @@ void Vic::checkVerticalBorder () noexcept
 	const auto	control = s.regs[ 0x11 ];
 	const auto	has25Rows = ( control & 0x08 ) != 0;
 
-	if ( s.line == ( has25Rows ? 0x33u : 0x37u ) && ( control & 0x10 ) )
+	if ( s.line == ( has25Rows ? openLine25 : openLine24 ) && ( control & 0x10 ) )
 	{
 		s.isVerticalBorder = false;
 		s.willBeVerticalBorder = false;
 	}
 
-	if ( s.line == ( has25Rows ? 0xFBu : 0xF7u ) )
+	if ( s.line == ( has25Rows ? closeLine25 : closeLine24 ) )
 		s.willBeVerticalBorder = true;
 
 	if ( s.lineCycle == 0 )
@@ -322,7 +419,7 @@ void Vic::checkSideBorders ( const VicCycle& cycle ) noexcept
 
 	if ( cycle.has ( has40Columns ? openBorder40 : openBorder38 ) )
 	{
-		if ( s.line == ( ( s.regs[ 0x11 ] & 0x08 ) ? 0xFBu : 0xF7u ) )
+		if ( s.line == ( ( s.regs[ 0x11 ] & 0x08 ) ? closeLine25 : closeLine24 ) )
 			s.willBeVerticalBorder = true;
 
 		s.isVerticalBorder = s.willBeVerticalBorder;
@@ -443,7 +540,10 @@ void Vic::clockBus ( const VicCycle& cycle ) noexcept
 	if ( needsBus != isBusTaken )
 	{
 		isBusTaken = needsBus;
-		machine.setBusAvailable ( ! needsBus, needsBus && isLate );
+		recordSignal ( uint8_t ( ! needsBus ? Signal::returnsBus : isLate ? Signal::takesBus | Signal::isLate : Signal::takesBus ) );
+
+		if ( ! isDrawingAgain )
+			machine.setBusAvailable ( ! needsBus, needsBus && isLate );
 	}
 
 	if ( s.isBadLine && cycle.has ( matrixFetch ) )
@@ -453,6 +553,11 @@ void Vic::clockBus ( const VicCycle& cycle ) noexcept
 
 void Vic::setInterrupt ( const InterruptFlag flag ) noexcept
 {
+	recordSignal ( flag );
+
+	if ( isDrawingAgain )
+		return;
+
 	s.interruptFlags |= flag;
 	updateInterrupts ();
 }
@@ -479,7 +584,7 @@ void Vic::triggerLightpen () noexcept
 
 	s.isLightpenLow = true;
 	s.isLightpenPending = true;
-	s.cyclesUntilSettled = 2;
+	unsettle ();
 
 	wakeUp ();
 }
@@ -487,7 +592,10 @@ void Vic::triggerLightpen () noexcept
 
 void Vic::clearLightpen () noexcept
 {
-	catchUp ();
+	if ( ! s.isLightpenLow )
+		return;
+
+	catchUpLines ();
 
 	s.isLightpenLow = false;
 }
@@ -521,34 +629,61 @@ uint8_t Vic::getLastReadByte () noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Vic::keepRegisterByte ( const unsigned cycle, const uint8_t value ) noexcept
+{
+	if ( ! timing->cycles[ cycle ].isSpriteFetch () )
+		return;
+
+	// The one from the line before is still waiting
+	if ( registerBytes[ cycle ].time >= clockedTime )
+		catchUpLines ();
+
+	registerBytes[ cycle ] = { eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - 1, value };
+}
+//-----------------------------------------------------------------------------
+
+// Many programs wait for a line, and that's known without catching up. The same goes for everything they have written
 uint8_t Vic::peek ( const uint16_t address ) noexcept
 {
-	catchUp ();
-
+	const auto	beam = getBeam ();
 	const auto	reg = size_t ( address & 0x3F );
 	auto		value = s.regs[ reg ];
 
 	switch ( reg )
 	{
-		case 0x11:	value = uint8_t ( ( value & 0x7F ) | ( s.line & 0x100 ) >> 1 );	break;
-		case 0x12:	value = uint8_t ( s.line );										break;
-		case 0x13:	value = s.lightpenX;											break;
-		case 0x14:	value = s.lightpenY;											break;
-		case 0x16:	value |= 0xC0;													break;
-		case 0x18:	value |= 0x01;													break;
-		case 0x19:	value = uint8_t ( s.interruptFlags | 0x70 | ( isInterruptActive ? 0x80 : 0 ) );	break;
-		case 0x1A:	value |= 0xF0;													break;
+		case 0x11:	value = uint8_t ( ( value & 0x7F ) | ( beam.line & 0x100 ) >> 1 );	break;
+		case 0x12:	value = uint8_t ( beam.line );										break;
+		case 0x16:	value |= 0xC0;														break;
+		case 0x18:	value |= 0x01;														break;
+		case 0x1A:	value |= 0xF0;														break;
+
+		case 0x13:
+			catchUp ();
+			value = s.lightpenX;
+			break;
+
+		case 0x14:
+			catchUp ();
+			value = s.lightpenY;
+			break;
+
+		case 0x19:
+			catchUpLines ();
+			value = uint8_t ( s.interruptFlags | 0x70 | ( isInterruptActive ? 0x80 : 0 ) );
+			break;
 
 		case 0x1E:
+			catchUp ();
 			value = s.spriteSpriteCollisions;
 			s.readCollisions = 0x1E;
-			s.cyclesUntilSettled = 2;
+			unsettle ();
 			break;
 
 		case 0x1F:
+			catchUp ();
 			value = s.spriteBackgroundCollisions;
 			s.readCollisions = 0x1F;
-			s.cyclesUntilSettled = 2;
+			unsettle ();
 			break;
 
 		default:
@@ -559,30 +694,41 @@ uint8_t Vic::peek ( const uint16_t address ) noexcept
 			break;
 	}
 
-	s.lastRegisterByte = value;
+	keepRegisterByte ( beam.cycle, value );
 
 	return value;
 }
 //-----------------------------------------------------------------------------
 
+// Then nobody has to know about the write
+bool Vic::hasNoEffect ( const size_t reg, const uint8_t value ) const noexcept
+{
+	const auto	isOnlyToRead = reg == 0x13 || reg == 0x14 || reg == 0x1E || reg == 0x1F || reg >= 0x2F;
+
+	// This one clears the interrupts. And the new chips show a gray dot when somebody writes to a color
+	const auto	canBeSame = reg != 0x19 && ( reg < 0x20 || timing->isOldChip );
+	const auto	hasOnly4Bits = reg == 0x1A || reg >= 0x20;
+
+	return isOnlyToRead || ( canBeSame && s.regs[ reg ] == ( hasOnly4Bits ? value & 0x0F : value ) );
+}
+//-----------------------------------------------------------------------------
+
 void Vic::poke ( const uint16_t address, const uint8_t value ) noexcept
 {
-	catchUp ();
-
 	const auto	reg = size_t ( address & 0x3F );
 
-	s.lastRegisterByte = value;
-	s.cyclesUntilSettled = 2;
+	keepRegisterByte ( getBeam ().cycle, value );
+
+	if ( hasNoEffect ( reg, value ) )
+		return;
+
+	catchUp ();
+
+	blindUntil = 0;
+	unsettle ();
 
 	switch ( reg )
 	{
-		// Only to read
-		case 0x13:
-		case 0x14:
-		case 0x1E:
-		case 0x1F:
-			return;
-
 		case 0x17:
 			if ( value != s.regs[ 0x17 ] )
 				crunchSprites ( value );
@@ -603,9 +749,6 @@ void Vic::poke ( const uint16_t address, const uint8_t value ) noexcept
 		default:
 			break;
 	}
-
-	if ( reg >= 0x2F )
-		return;
 
 	if ( reg >= 0x20 )
 	{
