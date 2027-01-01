@@ -666,6 +666,7 @@ void Vic::drawSettled ( const VicCycle& cycle ) noexcept
 *
 * @return how many cycles it has done, 0 = none because something else is going on
 */
+template <bool isForC128>
 unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 {
 	const auto	firstCycle = matrixBusStart + 6;
@@ -727,7 +728,7 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 	const auto	isEmpty = columns > 2 && s.isVerticalBorder && s.isBorder && ! s.isBadLine && ! ( s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel );
 
 	// At 2 MHz every column is something else
-	if ( isFast () && ! isEmpty )
+	if ( isForC128 && isFast () && ! isEmpty )
 		return 0;
 
 	if ( isEmpty )
@@ -787,7 +788,7 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 		}
 	}
 
-	if ( isFast () )
+	if ( isForC128 && isFast () )
 		s.graphics = machine.getFastCpuByte ( clockedTime + columns, EVENT_CLOCK_PHI1 ).value_or ( s.graphics );
 
 	s.lastReadByte = s.graphics;
@@ -796,6 +797,10 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 
 	return columns;
 }
+//-----------------------------------------------------------------------------
+
+template unsigned Vic::drawColumns<false> ( unsigned ) noexcept;
+template unsigned Vic::drawColumns<true> ( unsigned ) noexcept;
 //-----------------------------------------------------------------------------
 
 // Nothing else can happen in this line, whatever the VIC still has on its way is the border already
@@ -886,7 +891,7 @@ unsigned Vic::drawBorderLines ( const unsigned maxCycles ) noexcept
 
 	fetchIdleSprites ( 0xFF, clockedTime + numCycles );
 
-	s.lastReadByte = fetchFirstHalf ( timing->cycles[ lineStart ], clockedTime + numCycles );
+	s.lastReadByte = fetchFirstHalfAt ( timing->cycles[ lineStart ], clockedTime + numCycles );
 	s.oldControl = s.regs[ 0x11 ];
 
 	return numCycles;

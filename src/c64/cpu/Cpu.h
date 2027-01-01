@@ -29,6 +29,7 @@
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
 #include "BusLog.h"
+#include "BusRecorder.h"
 #include "CpuMemory.h"
 #include "Flags.h"
 
@@ -132,7 +133,10 @@ private:
 	static constexpr uint8_t	stackPage = 0x01;
 
 	EventScheduler&	eventScheduler;
-	CpuMemory&		bus;
+	CpuMemory&		cpuMemory;
+
+	// That memory or the recorder in front of it
+	CpuMemory*		bus;
 
 	// The next cycle's entry in the table
 	int		cycle;
@@ -171,34 +175,11 @@ private:
 	uint8_t		x = 0;
 	uint8_t		y = 0;
 
-	// The last one it has read or written cycle by cycle
-	uint8_t		busByte = 0;
-
 	// RDY has stopped it at a read
 	bool		isStoppedAtRead = false;
 
-	//
-	// 2 MHz
-	//
-	bool	isFastWanted = false;
-	bool	isRunningFast = false;		// stays for the last half of a cycle
-	bool	isFirstFastCycle = false;
-	bool	isBusAvailable = true;		// RDY as it really is, the CPU only looks at it again when it gets slow
-	bool	losesNextHalf = false;
-
-	bool	isDmaActive = false;
-	bool	isWaitingForDma = false;
-
-	// 0 = there's nothing to remove
-	int		cyclesUntilIrqRemoval = 0;
-
-	// All in half cycles
-	event_clock_t	lastFastCycle = -1;
-	event_clock_t	hiddenCycle = -1;		// the VIC still had the bus there
-	event_clock_t	refreshStart = 0;
-	event_clock_t	refreshPeriod = 0;
-
-	BusLog	busLog;
+	bool		isBusAvailable = true;		// RDY as it really is, a fast CPU only looks at it again when it gets slow
+	bool		isRunningFast = false;		// stays for the last half of a cycle
 
 	void eventWithoutSteals () noexcept;
 	void eventWithSteals () noexcept;
@@ -213,11 +194,33 @@ private:
 	FastEventCallback<Cpu, &Cpu::changeSpeed>			changeSpeedEvent;
 	FastEventCallback<Cpu, &Cpu::removeIrq>				removeIrqEvent;
 
+	//
+	// Only for 2 MHz, and behind everything else because the log is large
+	//
+	bool	isFastWanted = false;
+	bool	isFirstFastCycle = false;
+	bool	losesNextHalf = false;
+
+	bool	isDmaActive = false;
+	bool	isWaitingForDma = false;
+
+	// 0 = there's nothing to remove
+	int		cyclesUntilIrqRemoval = 0;
+
+	// All in half cycles
+	event_clock_t	lastFastCycle = -1;
+	event_clock_t	hiddenCycle = -1;		// the VIC still had the bus there
+	event_clock_t	refreshStart = 0;
+	event_clock_t	refreshPeriod = 0;
+
+	BusRecorder	recorder;
+	BusLog		busLog;
+
 	template <void ( Cpu::*function ) ()>
 	static void runCycle ( Cpu& self );
 
 	template <void ( Cpu::*function ) ()>
-	static void runFastCycle ( Cpu& self )		{	( self.*function ) ();	}
+	static void runOnlyCycle ( Cpu& self )		{	( self.*function ) ();	}
 
 	template <void ( Cpu::*function ) ()>
 	[[ nodiscard ]] static constexpr Access getAccess () noexcept;
@@ -230,7 +233,7 @@ private:
 	{
 		constexpr auto	access = getAccess<function> ();
 
-		return { { &runCycle<function>, false, access }, { &runFastCycle<fastFunction>, false, access } };
+		return { { &runCycle<function>, false, access }, { &runOnlyCycle<fastFunction>, false, access } };
 	}
 
 	template <void ( Cpu::*function ) ()>
@@ -238,7 +241,7 @@ private:
 	{
 		constexpr auto	access = getAccess<function> ();
 
-		return { { &runCycle<function>, true, access }, { &runFastCycle<function>, true, access } };
+		return { { &runCycle<function>, true, access }, { &runOnlyCycle<function>, true, access } };
 	}
 
 	[[ nodiscard ]] static constexpr int firstCycle ( const int opcode ) noexcept	{	return opcode << 3;	}
@@ -250,8 +253,8 @@ private:
 	template <bool isFast>
 	void runInstructions () noexcept;
 
-	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return busByte = bus.cpuRead ( address );		}
-	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	bus.cpuWrite ( address, busByte = value );	}
+	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return bus->cpuRead ( address );	}
+	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	bus->cpuWrite ( address, value );	}
 
 	void stopAtRead () noexcept;
 	[[ nodiscard ]] bool isStopped () const noexcept	{	return ! rdy && ! isRunningFast;	}
@@ -263,6 +266,7 @@ private:
 	[[ nodiscard ]] std::optional<uint16_t> getAddress ( Access access ) const noexcept;
 	[[ nodiscard ]] int getFreeHalfCycles () noexcept;
 	[[ nodiscard ]] int getCyclesInThisHalf () const noexcept;
+	void runFastCycle () noexcept;
 	[[ nodiscard ]] bool goToNextFastCycle () noexcept;
 	void leaveFast () noexcept;
 

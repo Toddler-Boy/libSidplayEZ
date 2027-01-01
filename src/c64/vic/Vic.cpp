@@ -121,6 +121,16 @@ void Vic::catchUpLines () noexcept
 
 void Vic::clockUntil ( const event_clock_t time, const bool canWaitInLine ) noexcept
 {
+	if ( timing->isForC128 )
+		clockLines<true> ( time, canWaitInLine );
+	else
+		clockLines<false> ( time, canWaitInLine );
+}
+//-----------------------------------------------------------------------------
+
+template <bool isForC128>
+void Vic::clockLines ( const event_clock_t time, const bool canWaitInLine ) noexcept
+{
 	while ( clockedTime < time )
 	{
 		const auto	maxCycles = unsigned ( time - clockedTime );
@@ -140,7 +150,7 @@ void Vic::clockUntil ( const event_clock_t time, const bool canWaitInLine ) noex
 				}
 
 				if ( ! canWaitInLine )
-					drawLineAgain ( time );
+					drawLineAgain<isForC128> ( time );
 
 				return;
 			}
@@ -152,22 +162,31 @@ void Vic::clockUntil ( const event_clock_t time, const bool canWaitInLine ) noex
 			}
 		}
 
-		clockSome ( maxCycles );
+		clockSome<isForC128> ( maxCycles );
 	}
 }
 //-----------------------------------------------------------------------------
 
+template <bool isForC128>
 void Vic::clockSome ( const unsigned maxCycles ) noexcept
 {
-	if ( const auto columns = drawColumns ( maxCycles ) )
+	if ( const auto columns = drawColumns<isForC128> ( maxCycles ) )
 	{
 		clockedTime += columns;
 		return;
 	}
 
-	clock ();
+	if ( isForC128 && s.followsCpu )
+		clock<true> ();
+	else
+		clock<false> ();
+
 	++clockedTime;
 }
+//-----------------------------------------------------------------------------
+
+template void Vic::clockSome<false> ( unsigned ) noexcept;
+template void Vic::clockSome<true> ( unsigned ) noexcept;
 //-----------------------------------------------------------------------------
 
 // The last line of a frame goes on for another cycle
@@ -273,15 +292,21 @@ unsigned Vic::getQuietCycles () const noexcept
 }
 //-----------------------------------------------------------------------------
 
-// From the middle of one cycle, right after the CPU, to the middle of the next one
+/**
+* From the middle of one cycle, right after the CPU, to the middle of the next one
+*
+* @tparam followsCpu around 2 MHz it reads what the CPU does. All others don't have to ask for that in every cycle
+*/
+template <bool followsCpu>
 void Vic::clock () noexcept
 {
 	const auto&	lastCycle = timing->cycles[ s.lineCycle ];
 
 	fetchSpritesSecondHalf ( lastCycle );
 
-	if ( s.isMatrixFromCpu )
-		fetchMatrixFromCpu ();
+	if constexpr ( followsCpu )
+		if ( s.isMatrixFromCpu )
+			fetchMatrixFromCpu ();
 
 	if ( ++s.lineCycle == timing->cyclesPerLine )
 		s.lineCycle = 0;
@@ -291,7 +316,7 @@ void Vic::clock () noexcept
 	//
 	// The first half belongs to the VIC
 	//
-	s.lastReadByte = fetchFirstHalf ( cycle, clockedTime + 1 );
+	s.lastReadByte = followsCpu ? fetchFirstHalfAt ( cycle, clockedTime + 1 ) : fetchFirstHalf ( cycle );
 	checkSideBorders ( cycle );
 
 	// Only the first collision makes an interrupt, until the register gets read
@@ -330,11 +355,16 @@ void Vic::clock () noexcept
 
 	clockSprites ( cycle );
 	clockGraphics ( cycle );
-	clockBus ( cycle );
+	clockBus<followsCpu> ( cycle );
 
 	s.memoryBank = s.nextMemoryBank;
 	s.oldControl = s.regs[ 0x11 ];
-	s.wasFast = isFast ();
+
+	if constexpr ( followsCpu )
+	{
+		s.wasFast = isFast ();
+		s.followsCpu = s.wasFast || s.isMatrixFromCpu;
+	}
 
 	if ( s.isLightpenPending )
 	{
@@ -534,15 +564,21 @@ void Vic::clockGraphics ( const VicCycle& cycle ) noexcept
 //-----------------------------------------------------------------------------
 
 // Takes the bus from the CPU, and does what it needs it for
+template <bool followsCpu>
 void Vic::clockBus ( const VicCycle& cycle ) noexcept
 {
 	const auto	needsBus = ( s.isBadLine && cycle.has ( matrixBus ) ) || ( s.spriteDma & cycle.spriteBus );
 
-	// The first of these cycles counts already. A CPU that was fast until now only notices it in the next one
-	if ( ! needsBus || s.wasFast )
+	// The first of these cycles counts already
+	if ( ! needsBus )
 		s.cyclesUntilBus = 3 + 1;
 	else if ( s.cyclesUntilBus )
 		--s.cyclesUntilBus;
+
+	// A fast CPU keeps it, and when it gets slow it only notices one cycle later
+	if constexpr ( followsCpu )
+		if ( isFast () )
+			s.cyclesUntilBus = 3 + 1 + 1;
 
 	// Sprite 0 has it in the same cycle it's found in, that takes a moment
 	const auto	isLate = std::exchange ( hasSprite0Started, false );
@@ -641,7 +677,7 @@ uint8_t Vic::getLastReadByte () noexcept
 
 void Vic::keepRegisterByte ( const unsigned cycle, const uint8_t value ) noexcept
 {
-	const auto	isMatrixFetch = timing->isForC128 && timing->cycles[ cycle ].has ( matrixFetch );
+	const auto	isMatrixFetch = timing->cycles[ cycle ].has ( matrixFetch ) && timing->isForC128;
 
 	if ( ! timing->cycles[ cycle ].isSpriteFetch () && ! isMatrixFetch )
 		return;
@@ -820,6 +856,8 @@ void Vic::pokeForC128 ( const size_t reg, const uint8_t value ) noexcept
 
 	if ( ! changesSpeed )
 		return;
+
+	s.followsCpu = true;
 
 	const auto	cyclesPerLine = timing->cyclesPerLine;
 

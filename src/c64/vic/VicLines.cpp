@@ -297,6 +297,7 @@ unsigned Vic::getCyclesToSignal ( const unsigned cycle ) const noexcept
 //-----------------------------------------------------------------------------
 
 // Something is about to change in the middle of a kept line, so it can't stay. Its signals up to here are out already
+template <bool isForC128>
 void Vic::drawLineAgain ( const event_clock_t time ) noexcept
 {
 	isKeepingLine = false;
@@ -306,10 +307,14 @@ void Vic::drawLineAgain ( const event_clock_t time ) noexcept
 	recordLine ();
 
 	while ( clockedTime < time )
-		clockSome ( unsigned ( time - clockedTime ) );
+		clockSome<isForC128> ( unsigned ( time - clockedTime ) );
 
 	isDrawingAgain = false;
 }
+//-----------------------------------------------------------------------------
+
+template void Vic::drawLineAgain<false> ( event_clock_t ) noexcept;
+template void Vic::drawLineAgain<true> ( event_clock_t ) noexcept;
 //-----------------------------------------------------------------------------
 
 // The pixels are still there from the last frame, or one frame later from the other picture
@@ -381,7 +386,7 @@ void Vic::keepLine () noexcept
 	if ( s.spriteDma >> cycle.sprite & 1 )
 		s.lastReadByte = cycle.fetch == fetchSpritePointer ? sprite.pointer : uint8_t ( sprite.data >> 8 );
 	else
-		s.lastReadByte = fetchFirstHalf ( cycle, clockedTime );
+		s.lastReadByte = fetchFirstHalf ( cycle );
 }
 //-----------------------------------------------------------------------------
 

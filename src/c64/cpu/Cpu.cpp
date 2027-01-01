@@ -53,12 +53,14 @@ void Cpu::runCycle ( Cpu& self )
 
 Cpu::Cpu ( EventScheduler& scheduler, CpuMemory& _memory ) noexcept
 	: eventScheduler ( scheduler )
-	, bus ( _memory )
+	, cpuMemory ( _memory )
+	, bus ( &_memory )
 	, noStealEvent ( *this )
 	, stealEvent ( *this )
 	, fastEvent ( *this )
 	, changeSpeedEvent ( *this )
 	, removeIrqEvent ( *this )
+	, recorder ( _memory )
 {
 	initialize ();
 }
@@ -81,6 +83,7 @@ void Cpu::initialize () noexcept
 	isOverflowPending = false;
 	isStoppedAtRead = false;
 
+	bus = &cpuMemory;
 	isFastWanted = false;
 	isRunningFast = false;
 	isFirstFastCycle = false;
@@ -123,7 +126,11 @@ void Cpu::eventWithSteals () noexcept
 {
 	if ( cycleTable[ size_t ( cycle ) ].isWrite )
 	{
+		// The VIC doesn't have the bus yet, a C128's one reads this byte
+		bus = &recorder;
 		cycleTable[ size_t ( cycle++ ) ].run ( *this );
+		bus = &cpuMemory;
+
 		eventScheduler.schedule ( stealEvent, 1 );
 	}
 	else

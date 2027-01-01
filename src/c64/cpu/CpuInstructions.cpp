@@ -47,8 +47,8 @@ void Cpu::runInstructions () noexcept
 	if ( freeCycles < longestInstruction )
 		return;
 
-	const auto	readMap = bus.getReadMap ();
-	const auto	writeMap = bus.getWriteMap ();
+	const auto	readMap = cpuMemory.getReadMap ();
+	const auto	writeMap = cpuMemory.getWriteMap ();
 	const auto	ram = writeMap[ 0 ];
 	const auto	stack = writeMap[ stackPage ];
 
@@ -620,7 +620,7 @@ out:
 
 		lastFastCycle = eventScheduler.getHalfCycle ();
 		cyclesUntilIrqRemoval = std::max ( cyclesUntilIrqRemoval - ( freeCycles - cyclesLeft ), 0 );
-		busByte = uint8_t ( opcode );
+		recorder.setLastByte ( uint8_t ( opcode ) );
 	}
 	else
 	{

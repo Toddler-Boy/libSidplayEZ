@@ -173,6 +173,7 @@ private:
 		uint8_t		cyclesUntilBus = 0;		// the CPU gets three more after BA went low
 
 		// A C128's CPU at 2 MHz
+		bool		followsCpu = false;		// any of this matters in the next cycle
 		bool		wasFast = false;		// in the last cycle
 		bool		isMatrixFromCpu = false;	// the character comes at the end of the cycle
 
@@ -417,7 +418,13 @@ private:
 	void event () noexcept override;
 	void catchUpLines () noexcept;
 	void clockUntil ( event_clock_t time, bool canWaitInLine ) noexcept;
+
+	// There are two of everything that's in the loops, only the one for the C128 knows about 2 MHz
+	template <bool isForC128>
+	void clockLines ( event_clock_t time, bool canWaitInLine ) noexcept;
+	template <bool isForC128>
 	void clockSome ( unsigned maxCycles ) noexcept;
+	template <bool followsCpu>
 	void clock () noexcept;
 
 	[[ nodiscard ]] unsigned getQuietCycles () const noexcept;
@@ -482,6 +489,7 @@ private:
 	void recordSignal ( uint8_t flags ) noexcept;
 	void sendSignals ( unsigned cycles ) noexcept;
 	[[ nodiscard ]] unsigned getCyclesToSignal ( unsigned cycle ) const noexcept;
+	template <bool isForC128>
 	void drawLineAgain ( event_clock_t time ) noexcept;
 	void keepPixels ( KeptLine& line ) noexcept;
 	void keepLine () noexcept;
@@ -502,6 +510,7 @@ private:
 	void clockSprites ( const VicCycle& cycle ) noexcept;
 	void updateBadLine () noexcept;
 	void clockGraphics ( const VicCycle& cycle ) noexcept;
+	template <bool followsCpu>
 	void clockBus ( const VicCycle& cycle ) noexcept;
 	void crunchSprites ( uint8_t expansion ) noexcept;
 
@@ -520,7 +529,10 @@ private:
 	// For something that can get on the screen, the line depends on it
 	[[ nodiscard ]] uint8_t readForLine ( uint16_t address ) noexcept;
 	[[ nodiscard ]] uint16_t getGraphicsAddress ( uint8_t control ) const noexcept;
-	[[ nodiscard ]] uint8_t fetchFirstHalf ( const VicCycle& cycle, event_clock_t time ) noexcept;
+	[[ nodiscard ]] uint8_t fetchFirstHalf ( const VicCycle& cycle ) noexcept;
+
+	// From a fast CPU if that had the bus at this time
+	[[ nodiscard ]] uint8_t fetchFirstHalfAt ( const VicCycle& cycle, event_clock_t time ) noexcept;
 	[[ nodiscard ]] uint8_t fetchGraphicsByte () noexcept;
 	void goToNextColumn () noexcept;
 	[[ nodiscard ]] uint8_t fetchSpriteByte ( Sprite& sprite ) noexcept;
@@ -557,6 +569,7 @@ private:
 	void drawSettledSprites ( const VicCycle& cycle, Cell& cell ) noexcept;
 	void drawSettledBorder ( Cell& cell ) noexcept;
 	void drawSettled ( const VicCycle& cycle ) noexcept;
+	template <bool isForC128>
 	[[ nodiscard ]] unsigned drawColumns ( unsigned maxColumns ) noexcept;
 	[[ nodiscard ]] bool isOnlyBorder () const noexcept;
 	[[ nodiscard ]] unsigned drawBorderLines ( unsigned maxCycles ) noexcept;

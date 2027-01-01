@@ -220,16 +220,21 @@ uint8_t Vic::readForLine ( const uint16_t address ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle, const event_clock_t time ) noexcept
+uint8_t Vic::fetchFirstHalfAt ( const VicCycle& cycle, const event_clock_t time ) noexcept
 {
 	// The CPU leaves the refresh alone
-	if ( isFast () || s.wasFast )
-		if ( const auto data = machine.getFastCpuByte ( time, EVENT_CLOCK_PHI1 ) )
-		{
-			fetchFromCpu ( cycle, *data );
-			return *data;
-		}
+	if ( const auto data = machine.getFastCpuByte ( time, EVENT_CLOCK_PHI1 ) )
+	{
+		fetchFromCpu ( cycle, *data );
+		return *data;
+	}
 
+	return fetchFirstHalf ( cycle );
+}
+//-----------------------------------------------------------------------------
+
+uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
+{
 	switch ( cycle.fetch )
 	{
 		case fetchRefresh:	return readMemory ( uint16_t ( 0x3F00 | s.refreshCounter-- ) );
@@ -327,7 +332,7 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 	{
 		const auto	memory = fetchSpriteByte ( sprite );
 
-		if ( ! s.cyclesUntilBus && ! s.wasFast )
+		if ( ! s.cyclesUntilBus )
 			data = memory;
 		else
 			recordedLine = nullptr;
@@ -342,17 +347,20 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 
 void Vic::fetchMatrixAndColor () noexcept
 {
-	if ( isFast () || ( s.cyclesUntilBus && timing->isForC128 ) )
+	if ( s.cyclesUntilBus )
 	{
-		s.isMatrixFromCpu = true;
 		recordedLine = nullptr;
-	}
-	else if ( s.cyclesUntilBus )
-	{
+
+		if ( timing->isForC128 )
+		{
+			s.isMatrixFromCpu = true;
+			s.followsCpu = true;
+			return;
+		}
+
 		// The CPU still has the bus: no character, and the color comes from the byte the CPU wants to read
 		s.matrix[ s.column ] = 0xFF;
 		s.colors[ s.column ] = machine.getNextOpcode () & 0x0F;
-		recordedLine = nullptr;
 	}
 	else
 	{

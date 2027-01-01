@@ -57,8 +57,9 @@ void Cpu::changeSpeed () noexcept
 
 	isRunningFast = true;
 
-	// Ends the chain, and keeps whole instructions at 1 MHz away
+	// Keeps whole instructions at 1 MHz away
 	rdy = false;
+	bus = &recorder;
 
 	eventScheduler.cancel ( noStealEvent );
 	eventScheduler.cancel ( stealEvent );
@@ -71,32 +72,44 @@ void Cpu::changeSpeed () noexcept
 }
 //-----------------------------------------------------------------------------
 
-// RDY doesn't matter for the first cycle
+// The first cycle at 1 MHz. RDY doesn't matter for that one, but the VIC can still see its byte
 void Cpu::leaveFast () noexcept
 {
+	if ( ! isDmaActive )
+		runFastCycle ();
+
 	isRunningFast = false;
 	isFirstFastCycle = false;
 	losesNextHalf = false;
 	rdy = isBusAvailable;
+	bus = &cpuMemory;
 
-	if ( const auto cycles = std::exchange ( cyclesUntilIrqRemoval, 0 ); cycles == 1 )
-	{
-		removeIrq ();
-	}
-	else if ( cycles > 1 )
+	if ( const auto cycles = std::exchange ( cyclesUntilIrqRemoval, 0 ) )
 	{
 		eventScheduler.cancel ( removeIrqEvent );
-		eventScheduler.schedule ( removeIrqEvent, unsigned ( cycles - 2 ), EVENT_CLOCK_PHI1 );
+		eventScheduler.schedule ( removeIrqEvent, unsigned ( cycles - 1 ), EVENT_CLOCK_PHI1 );
 	}
 
 	if ( isDmaActive )
-	{
 		eventWithSteals ();
-		return;
-	}
+	else
+		eventScheduler.schedule ( rdy ? static_cast<Event&> ( noStealEvent ) : static_cast<Event&> ( stealEvent ), 1 );
 
-	cycleTable[ size_t ( cycle++ ) ].run ( *this );
-	eventScheduler.schedule ( rdy ? static_cast<Event&> ( noStealEvent ) : static_cast<Event&> ( stealEvent ), 1 );
+	// Somebody has changed it again in this very cycle
+	if ( isFastWanted )
+		eventScheduler.schedule ( changeSpeedEvent, 0, EVENT_CLOCK_PHI1 );
+}
+//-----------------------------------------------------------------------------
+
+void Cpu::runFastCycle () noexcept
+{
+	if ( cyclesUntilIrqRemoval && --cyclesUntilIrqRemoval == 0 )
+		removeIrq ();
+
+	fastCycleTable[ size_t ( cycle++ ) ].run ( *this );
+
+	lastFastCycle = eventScheduler.getHalfCycle ();
+	isStoppedAtRead = false;
 }
 //-----------------------------------------------------------------------------
 
@@ -117,7 +130,6 @@ void Cpu::eventFast () noexcept
 		{
 			if ( isRefreshing ( now + 1 ) )
 			{
-				busLog.add ( now, busByte );
 				eventScheduler.scheduleFirst ( fastEvent, 2 );
 				return;
 			}
@@ -131,7 +143,7 @@ void Cpu::eventFast () noexcept
 		{
 			// The last byte stays on the bus for the rest of the cycle
 			if ( isFirstHalf ( now ) )
-				busLog.add ( now, busByte );
+				busLog.add ( now, recorder.getLastByte () );
 
 			isWaitingForDma = true;
 			stopAtRead ();
@@ -141,18 +153,10 @@ void Cpu::eventFast () noexcept
 		const auto	hasToWait = isFirstHalf ( now ) && isIoAccess ( entry );
 
 		if ( ! hasToWait )
-		{
-			if ( cyclesUntilIrqRemoval && --cyclesUntilIrqRemoval == 0 )
-				removeIrq ();
-
-			cycle++;
-			entry.run ( *this );
-			lastFastCycle = now;
-			isStoppedAtRead = false;
-		}
+			runFastCycle ();
 
 		if ( now != hiddenCycle )
-			busLog.add ( now, busByte );
+			busLog.add ( now, recorder.getLastByte () );
 
 		const auto	isAtInstruction = ( cycle & 7 ) == 0;
 
@@ -237,11 +241,11 @@ bool Cpu::isIoAccess ( const TableEntry& entry ) const noexcept
 
 	// An AND with the value can only make it smaller
 	if ( entry.access == Access::changedAddress && isPageCrossed && effectiveAddress >= firstIoAddress )
-		return bus.isIo ( firstIoAddress );
+		return cpuMemory.isIo ( firstIoAddress );
 
 	const auto	address = getAddress ( entry.access );
 
-	return address && bus.isIo ( *address );
+	return address && cpuMemory.isIo ( *address );
 }
 //-----------------------------------------------------------------------------
 
@@ -268,12 +272,12 @@ void Cpu::setDma ( const bool isActive ) noexcept
 uint8_t Cpu::getBusByte () const noexcept
 {
 	if ( ! isStoppedAtRead )
-		return busByte;
+		return recorder.getLastByte ();
 
 	const auto	address = getAddress ( cycleTable[ size_t ( cycle ) ].access );
-	const auto	memory = address && *address >= 2 ? bus.getReadMap ()[ *address >> CpuMemory::chunkBits ] : nullptr;
+	const auto	memory = address && *address >= 2 ? cpuMemory.getReadMap ()[ *address >> CpuMemory::chunkBits ] : nullptr;
 
-	return memory ? memory[ *address & CpuMemory::chunkMask ] : busByte;
+	return memory ? memory[ *address & CpuMemory::chunkMask ] : recorder.getLastByte ();
 }
 //-----------------------------------------------------------------------------
 
