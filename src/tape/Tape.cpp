@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <numeric>
 #include <string_view>
 
 #include "../Endian.h"
@@ -161,6 +162,51 @@ std::vector<uint8_t> Tape::save ()
 	isChanged = false;
 
 	return content;
+}
+//-----------------------------------------------------------------------------
+
+double Tape::getSeconds () const noexcept
+{
+	return std::accumulate ( pulses.begin (), pulses.end (), 0.0 ) / clockFrequency;
+}
+//-----------------------------------------------------------------------------
+
+size_t Tape::findNextPart ( const size_t pulse ) const noexcept
+{
+	if ( ! programStarts.empty () )
+	{
+		const auto	next = std::ranges::upper_bound ( programStarts, pulse );
+		return next != programStarts.end () ? *next : pulse;
+	}
+
+	// All in seconds. Data has much shorter pulses, and a bit of noise doesn't end the silence
+	constexpr auto	silentPulse = 0.01;
+	constexpr auto	minSilence = 2.0;
+	constexpr auto	minData = 0.5;
+
+	auto	silence = 0.0;
+	auto	data = 0.0;
+	auto	start = pulse;
+
+	for ( auto i = pulse; i < pulses.size (); ++i )
+	{
+		const auto	length = pulses[ i ] / clockFrequency;
+
+		if ( length >= silentPulse )
+		{
+			silence = length + ( data < minData ? silence + data : 0.0 );
+			data = 0.0;
+			start = i + 1;
+			continue;
+		}
+
+		data += length;
+
+		if ( silence >= minSilence && data >= minData )
+			return start;
+	}
+
+	return pulse;
 }
 //-----------------------------------------------------------------------------
 

@@ -19,6 +19,7 @@
 * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -69,13 +70,21 @@ public:
 	*/
 	void moveTo ( size_t pulse ) noexcept;
 
+	// Winds it to its next part, see Tape::findNextPart ()
+	void moveToNextPart () noexcept;
+
 	[[ nodiscard ]] bool isRunning () const noexcept	{	return isMotorOn && tape && button != Button::stop;	}
 
 	// A program looks at every pulse right now. Many leave the motor on when they have everything
 	[[ nodiscard ]] bool isBeingRead () const noexcept	{	return isRunning () && button == Button::play && isWatched;	}
 
-	// The three digits on it
-	[[ nodiscard ]] int getCounter () const noexcept;
+	// Where the tape is right now, and its length. Both in seconds
+	[[ nodiscard ]] double getPosition () const noexcept;
+	[[ nodiscard ]] double getSeconds () const noexcept	{	return std::max ( tapeSeconds, getPosition () );	}
+
+	// The three digits on it. The last one is always turning, the fraction is how far it has come
+	[[ nodiscard ]] static double getCounter ( double position ) noexcept;
+	[[ nodiscard ]] double getCounter () const noexcept	{	return getCounter ( getPosition () );	}
 
 	// c64::TapeDevice
 	void setClockFrequency ( double newClockFrequency ) noexcept override;
@@ -101,6 +110,7 @@ private:
 	event_clock_t	passed = 0;
 	event_clock_t	segmentStart = 0;		// since when it runs without a break
 	double			positionInSeconds = 0.0;	// where the next pulse starts
+	double			tapeSeconds = 0.0;
 
 	// How many in a row somebody has looked at, or nobody
 	int		numAlike = 0;

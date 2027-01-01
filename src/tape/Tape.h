@@ -51,6 +51,16 @@ public:
 	// The pulses the recorded programs start with
 	[[ nodiscard ]] const std::vector<size_t>& getProgramStarts () const noexcept	{	return programStarts;	}
 
+	[[ nodiscard ]] double getSeconds () const noexcept;
+
+	/**
+	* A tape often has several parts with some seconds of silence between them, or the recorded programs
+	*
+	* @param pulse where to start from
+	* @return the next one's first pulse, the same as before = nothing comes anymore
+	*/
+	[[ nodiscard ]] size_t findNextPart ( size_t pulse ) const noexcept;
+
 	/**
 	* A new recording over the old one
 	*

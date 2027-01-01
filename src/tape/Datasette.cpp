@@ -53,6 +53,7 @@ std::unique_ptr<Tape> Datasette::changeTape ( std::unique_ptr<Tape> newTape ) no
 	press ( Button::stop );
 
 	auto	oldTape = std::exchange ( tape, std::move ( newTape ) );
+	tapeSeconds = tape ? tape->getSeconds () : 0.0;
 	moveTo ( 0 );
 
 	return oldTape;
@@ -90,10 +91,27 @@ void Datasette::moveTo ( const size_t pulse ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Datasette::moveToNextPart () noexcept
+{
+	if ( tape )
+		if ( const auto pulse = tape->findNextPart ( nextPulse ); pulse != nextPulse )
+			moveTo ( pulse );
+}
+//-----------------------------------------------------------------------------
+
+double Datasette::getPosition () const noexcept
+{
+	// The pulse that's passing by, or a recording that isn't on the tape yet
+	const auto	sinceThen = passed + ( isRunning () ? getTime () - segmentStart : 0 );
+
+	return positionInSeconds + double ( sinceThen ) / clockFrequency;
+}
+//-----------------------------------------------------------------------------
+
 /**
 * It counts the turns of the reel, and that gets thicker
 */
-int Datasette::getCounter () const noexcept
+double Datasette::getCounter ( const double position ) noexcept
 {
 	constexpr auto	tapeThickness = 1.27e-5;	// all in meters
 	constexpr auto	reelRadius = 1.07e-2;
@@ -102,7 +120,7 @@ int Datasette::getCounter () const noexcept
 
 	constexpr auto	emptyReel = reelRadius / tapeThickness;
 
-	return int ( turnsPerCount * ( std::sqrt ( tapeSpeed * positionInSeconds / tapeThickness / std::numbers::pi + emptyReel * emptyReel ) - emptyReel ) ) % 1'000;
+	return std::fmod ( turnsPerCount * ( std::sqrt ( tapeSpeed * position / tapeThickness / std::numbers::pi + emptyReel * emptyReel ) - emptyReel ), 1'000.0 );
 }
 //-----------------------------------------------------------------------------
 
@@ -276,6 +294,7 @@ void Datasette::keepRecording () noexcept
 	}
 
 	tape->replacePulses ( first, last - first + 1, recorded );
+	tapeSeconds = tape->getSeconds ();
 	recorded.clear ();
 }
 //-----------------------------------------------------------------------------
