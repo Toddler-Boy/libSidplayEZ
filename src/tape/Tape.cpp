@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <optional>
 #include <string_view>
 
 #include "../Endian.h"
@@ -171,42 +172,173 @@ double Tape::getSeconds () const noexcept
 }
 //-----------------------------------------------------------------------------
 
-size_t Tape::findNextPart ( const size_t pulse ) const noexcept
+namespace
 {
-	if ( ! programStarts.empty () )
+	// Reads the headers the Kernal writes in front of every file
+	class HeaderReader final
 	{
-		const auto	next = std::ranges::upper_bound ( programStarts, pulse );
-		return next != programStarts.end () ? *next : pulse;
-	}
+	public:
+		HeaderReader ( const std::vector<uint32_t>& _pulses, const double clockFrequency ) noexcept
+			: pulses ( _pulses )
+			, minMedium ( uint32_t ( 456.0 * clockFrequency / palClock ) )
+			, minLong ( uint32_t ( 616.0 * clockFrequency / palClock ) )
+			, maxLong ( uint32_t ( 920.0 * clockFrequency / palClock ) )
+		{
+		}
 
+		/**
+		* @param pulse where its first byte would start
+		* @return the file's name, empty = there's no header
+		*/
+		[[ nodiscard ]] std::optional<std::string> read ( size_t pulse ) const
+		{
+			constexpr auto	firstCount = 0x89;		// down to 0x81, the second copy has other numbers
+			constexpr auto	numCounts = 9;
+			constexpr auto	addressesSize = 4;
+			constexpr auto	nameSize = 16;
+
+			for ( auto i = 0; i < numCounts; ++i )
+				if ( readByte ( pulse ) != firstCount - i )
+					return std::nullopt;
+
+			if ( const auto type = readByte ( pulse ); type != relocatable && type != fixedAddress && type != dataFile )
+				return std::nullopt;
+
+			for ( auto i = 0; i < addressesSize; ++i )
+				( void ) readByte ( pulse );
+
+			std::string	name;
+
+			for ( auto i = 0; i < nameSize; ++i )
+			{
+				const auto	character = readByte ( pulse );
+
+				if ( ! character )
+					return std::nullopt;
+
+				name.push_back ( char ( *character ) );
+			}
+
+			return name;
+		}
+
+		// A byte starts with a long and a medium one
+		[[ nodiscard ]] bool canBeByte ( const size_t pulse ) const noexcept	{	return isLong ( pulse ) && isMedium ( pulse + 1 );	}
+
+		// In front of a header
+		[[ nodiscard ]] size_t findLeader ( size_t pulse ) const noexcept
+		{
+			while ( pulse > 0 && isShort ( pulse - 1 ) )
+				--pulse;
+
+			return pulse;
+		}
+
+	private:
+		static constexpr auto	relocatable = 1;
+		static constexpr auto	fixedAddress = 3;
+		static constexpr auto	dataFile = 4;
+
+		const std::vector<uint32_t>&	pulses;
+
+		const uint32_t	minMedium;
+		const uint32_t	minLong;
+		const uint32_t	maxLong;
+
+		[[ nodiscard ]] bool isShort ( const size_t i ) const noexcept	{	return i < pulses.size () && pulses[ i ] < minMedium;	}
+		[[ nodiscard ]] bool isMedium ( const size_t i ) const noexcept	{	return i < pulses.size () && pulses[ i ] >= minMedium && pulses[ i ] < minLong;	}
+		[[ nodiscard ]] bool isLong ( const size_t i ) const noexcept	{	return i < pulses.size () && pulses[ i ] >= minLong && pulses[ i ] < maxLong;	}
+
+		/**
+		* A bit is a short and a medium pulse, the other way round it's a one. The last one is for the parity
+		*
+		* @param pulse is behind it then
+		*/
+		[[ nodiscard ]] std::optional<uint8_t> readByte ( size_t& pulse ) const noexcept
+		{
+			constexpr auto	numBits = 9;
+
+			if ( ! canBeByte ( pulse ) )
+				return std::nullopt;
+
+			pulse += 2;
+
+			auto	bits = 0u;
+
+			for ( auto bit = 0; bit < numBits; ++bit, pulse += 2 )
+			{
+				if ( isMedium ( pulse ) && isShort ( pulse + 1 ) )
+					bits |= 1u << bit;
+				else if ( ! isShort ( pulse ) || ! isMedium ( pulse + 1 ) )
+					return std::nullopt;
+			}
+
+			return uint8_t ( bits );
+		}
+	};
+}
+//-----------------------------------------------------------------------------
+
+std::vector<Tape::Part> Tape::findParts () const
+{
 	// All in seconds. Data has much shorter pulses, and a bit of noise doesn't end the silence
 	constexpr auto	silentPulse = 0.01;
 	constexpr auto	minSilence = 2.0;
 	constexpr auto	minData = 0.5;
 
+	const HeaderReader	headers ( pulses, clockFrequency );
+
+	std::vector<Part>	parts ( 1 );
+
+	auto	now = 0.0;
 	auto	silence = 0.0;
 	auto	data = 0.0;
-	auto	start = pulse;
+	auto	start = Part {};
+	auto	hasData = false;		// the silence in front of the first one doesn't make a part
 
-	for ( auto i = pulse; i < pulses.size (); ++i )
+	for ( auto i = size_t ( 0 ); i < pulses.size (); ++i )
 	{
 		const auto	length = pulses[ i ] / clockFrequency;
+
+		if ( headers.canBeByte ( i ) )
+			if ( const auto name = headers.read ( i ) )
+			{
+				const auto	leader = headers.findLeader ( i );
+				const auto	leaderSeconds = std::accumulate ( pulses.begin () + std::ptrdiff_t ( leader ), pulses.begin () + std::ptrdiff_t ( i ), 0.0 ) / clockFrequency;
+
+				// It's the first thing in the part, or the next file
+				if ( const auto hasOther = now - leaderSeconds - parts.back ().seconds > minData && hasData; hasOther && leader > parts.back ().pulse )
+					parts.push_back ( { leader, now - leaderSeconds, *name } );
+				else if ( parts.back ().name.empty () )
+					parts.back ().name = *name;
+
+				parts.back ().name.erase ( parts.back ().name.find_last_not_of ( ' ' ) + 1 );
+				silence = 0.0;
+			}
+
+		now += length;
 
 		if ( length >= silentPulse )
 		{
 			silence = length + ( data < minData ? silence + data : 0.0 );
 			data = 0.0;
-			start = i + 1;
+			start = { i + 1, now, {} };
 			continue;
 		}
 
 		data += length;
 
-		if ( silence >= minSilence && data >= minData )
-			return start;
+		if ( data < minData )
+			continue;
+
+		if ( silence >= minSilence && hasData )
+			parts.push_back ( start );
+
+		silence = 0.0;
+		hasData = true;
 	}
 
-	return pulse;
+	return parts;
 }
 //-----------------------------------------------------------------------------
 

@@ -91,11 +91,15 @@ void Datasette::moveTo ( const size_t pulse ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-void Datasette::moveToNextPart () noexcept
+void Datasette::moveToNextPart ()
 {
-	if ( tape )
-		if ( const auto pulse = tape->findNextPart ( nextPulse ); pulse != nextPulse )
-			moveTo ( pulse );
+	if ( ! tape )
+		return;
+
+	const auto	parts = tape->findParts ();
+
+	if ( const auto next = std::ranges::upper_bound ( parts, nextPulse, {}, &Tape::Part::pulse ); next != parts.end () )
+		moveTo ( next->pulse );
 }
 //-----------------------------------------------------------------------------
 

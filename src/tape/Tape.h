@@ -53,13 +53,16 @@ public:
 
 	[[ nodiscard ]] double getSeconds () const noexcept;
 
-	/**
-	* A tape often has several parts with some seconds of silence between them, or the recorded programs
-	*
-	* @param pulse where to start from
-	* @return the next one's first pulse, the same as before = nothing comes anymore
-	*/
-	[[ nodiscard ]] size_t findNextPart ( size_t pulse ) const noexcept;
+	// A tape often has several with some seconds of silence between them. What SAVE has written is always one of its own
+	struct Part final
+	{
+		size_t		pulse = 0;			// the first one
+		double		seconds = 0.0;		// since the start of the tape
+		std::string	name;				// PETSCII without spaces at its end, empty = only SAVE gives it one
+	};
+
+	// In their order, the first one is always the start of the tape
+	[[ nodiscard ]] std::vector<Part> findParts () const;
 
 	/**
 	* A new recording over the old one

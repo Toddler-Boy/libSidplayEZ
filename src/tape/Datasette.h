@@ -70,8 +70,8 @@ public:
 	*/
 	void moveTo ( size_t pulse ) noexcept;
 
-	// Winds it to its next part, see Tape::findNextPart ()
-	void moveToNextPart () noexcept;
+	// Winds it to its next part, if there is one
+	void moveToNextPart ();
 
 	[[ nodiscard ]] bool isRunning () const noexcept	{	return isMotorOn && tape && button != Button::stop;	}
 
