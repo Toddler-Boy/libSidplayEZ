@@ -23,6 +23,7 @@
 */
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <utility>
 
@@ -507,6 +508,31 @@ static constexpr auto	multicolorKinds = makeKinds ( true );
 static constexpr auto	allPixels = 0x0101010101010101ull;
 //-----------------------------------------------------------------------------
 
+// The same for sprites: without multicolor they only have 0 and 2, and expanded ones just use the upper half of the byte
+static constexpr auto makeSpriteKinds = [] ( const bool isExpanded, const bool isMulticolor )
+{
+	KindTable	table = {};
+
+	for ( auto byte = size_t ( 0 ); byte < table.size (); ++byte )
+		for ( auto i = size_t ( 0 ); i < 8; ++i )
+		{
+			const auto	bit = isExpanded ? i / 2 : i;
+			const auto	kind = isMulticolor ? byte >> ( 6 - ( bit & 6 ) ) & 3 : ( byte >> ( 7 - bit ) & 1 ) * 2;
+
+			table[ byte ] |= uint64_t ( kind ) << ( i * 8 );
+		}
+
+	return table;
+};
+
+// By expansion and multicolor
+static constexpr KindTable	spriteKinds[ 2 ][ 2 ] =
+{
+	{ makeSpriteKinds ( false, false ), makeSpriteKinds ( false, true ) },
+	{ makeSpriteKinds ( true, false ), makeSpriteKinds ( true, true ) },
+};
+//-----------------------------------------------------------------------------
+
 // For each byte the one it selects from the table
 [[ nodiscard ]] static sidinline uint64_t lookUp ( const uint32_t table, const uint64_t indexes ) noexcept
 {
@@ -570,16 +596,155 @@ sidinline Vic::Cell Vic::drawSettledGraphics () noexcept
 }
 //-----------------------------------------------------------------------------
 
-// In one of the next 8 pixels?
-bool Vic::canSpriteStart ( const unsigned x ) const noexcept
+// All that have their place in the next 8 pixels
+sidinline uint8_t Vic::getSpritesAt ( const unsigned x ) const noexcept
 {
-	const auto	waiting = unsigned ( s.spritesPending & ~s.spritesHalted );
+	auto	sprites = 0u;
 
-	for ( auto i = 0u; waiting >> i; ++i )
-		if ( ( waiting >> i & 1 ) && s.spriteX[ i ] - x < 8 )
-			return true;
+	for ( auto i = 0u; i < numSprites; ++i )
+		sprites |= unsigned ( uint16_t ( s.spriteX[ i ] - x ) < 8 ) << i;
 
-	return false;
+	return uint8_t ( sprites );
+}
+//-----------------------------------------------------------------------------
+
+sidinline uint8_t Vic::getSpritesToStart ( const unsigned x ) const noexcept
+{
+	return uint8_t ( getSpritesAt ( x ) & s.spritesPending & ~s.spritesActive & ~s.spritesHalted );
+}
+//-----------------------------------------------------------------------------
+
+// A change of the expansion or multicolor in the middle of a sprite can leave its flip-flops in a strange state
+sidinline bool Vic::canDrawSpriteCells () const noexcept
+{
+	const auto	cantShift = ~s.spriteExpansion & ~s.spriteExpansionFlipFlops;
+	const auto	hasNoPixel = timing->isOldChip ? 0 : ~s.spriteMulticolor & ~s.spritePixelFlipFlops;
+
+	return ! ( s.spritesActive & ( s.spritesHalted | cantShift | hasNoPixel ) );
+}
+//-----------------------------------------------------------------------------
+
+/**
+* The next pixels of a sprite, up to the end of this cycle
+*
+* @param first where it starts, 0 = it can also have started before
+* @return 8 kinds, 0 is transparent
+*/
+sidinline uint64_t Vic::shiftSprite ( const size_t index, const unsigned first ) noexcept
+{
+	const auto	bit = uint8_t ( 1 << index );
+	const auto	isExpanded = ( s.spriteExpansion & bit ) != 0;
+	const auto	isWide = ( s.spriteMulticolor & bit ) != 0;
+	const auto	shiftsFirst = ( s.spriteExpansionFlipFlops & bit ) != 0;
+
+	auto&	shift = s.spriteShift[ index ];
+	auto&	pixel = s.spritePixel[ index ];
+
+	// The last pixel can go on for a while. In the middle of a wide one its second bit is still in the shift register
+	const auto	isInside = isWide && ! ( s.spritePixelFlipFlops & bit );
+	const auto	numOld = ( isInside ? ( isExpanded ? 2u : 1u ) : 0u ) + ( isExpanded && ! shiftsFirst ? 1u : 0u );
+	const auto	byte = shift >> ( isInside ? 15 : 16 ) & 0xFF;
+
+	const auto	old = pixel * ( allPixels & ( ( 1ull << numOld * 8 ) - 1 ) );
+	const auto	kinds = ( old | spriteKinds[ isExpanded ][ isWide ][ byte ] << numOld * 8 ) << first * 8;
+
+	const auto	numPixels = 8 - first;
+
+	auto getShifts = [ & ] ( const unsigned pixels ) sidinline_lambda	{	return isExpanded ? ( pixels + shiftsFirst ) / 2 : pixels;	};
+
+	// It's gone one pixel after the last one
+	const auto	lastPixel = numPixels > 1 ? uint8_t ( kinds >> 48 ) : pixel;
+
+	if ( ! ( shift << getShifts ( numPixels - 1 ) ) && ! lastPixel )
+		s.spritesActive &= uint8_t ( ~bit );
+
+	const auto	shifts = getShifts ( numPixels );
+
+	shift <<= shifts;
+	pixel = uint8_t ( kinds >> 56 );
+
+	if ( isExpanded && ( numPixels & 1 ) )
+		s.spriteExpansionFlipFlops ^= bit;
+
+	if ( isWide && ( shifts & 1 ) )
+		s.spritePixelFlipFlops ^= bit;
+
+	return kinds;
+}
+//-----------------------------------------------------------------------------
+
+/**
+* 8 pixels of all sprites at once. Only in cycles without changes to them
+*
+* @param starting from getSpritesToStart ()
+*/
+void Vic::drawSpriteCell ( const unsigned x, const uint8_t starting, Cell& cell ) noexcept
+{
+	s.spritesActive |= starting;
+	s.spriteExpansionFlipFlops |= starting;
+	s.spritePixelFlipFlops |= starting;
+
+	const auto	foreground = cell.kinds >> 1 & allPixels;
+	const auto	graphics = cell.colors;
+	const auto	sprites = s.spritesActive;
+
+	std::array<uint64_t, numSprites>	visible;
+
+	auto	isSomewhere = uint64_t ( 0 );
+	auto	isTwice = uint64_t ( 0 );
+
+	// The first sprite is in front of all others
+	for ( auto rest = unsigned ( sprites ); rest; )
+	{
+		const auto	i = size_t ( std::bit_width ( rest ) - 1 );
+		const auto	bit = 1u << i;
+
+		rest &= ~bit;
+
+		const auto	kinds = shiftSprite ( i, ( starting & bit ) ? s.spriteX[ i ] - x : 0 );
+		const auto	pixels = ( kinds | kinds >> 1 ) & allPixels;
+
+		visible[ i ] = pixels;
+
+		if ( ! pixels )
+			continue;
+
+		if ( pixels & foreground )
+			s.spriteBackgroundCollisions |= uint8_t ( bit );
+
+		isTwice |= isSomewhere & pixels;
+		isSomewhere |= pixels;
+
+		const auto	table = uint32_t ( s.colorTable[ spriteColor1 ] << 8 | s.colorTable[ firstSpriteColor + i ] << 16 | s.colorTable[ spriteColor3 ] << 24 );
+		const auto	mask = pixels * 0xFF;
+		const auto	behind = ( s.spritePriority & bit ) ? mask & foreground * 0xFF : 0;
+
+		cell.colors = ( cell.colors & ~mask ) | ( lookUp ( table, kinds ) & ( mask ^ behind ) ) | ( graphics & behind );
+	}
+
+	if ( ! isTwice )
+		return;
+
+	for ( auto rest = unsigned ( sprites ); rest; rest &= rest - 1 )
+		if ( visible[ size_t ( std::countr_zero ( rest ) ) ] & isTwice )
+			s.spriteSpriteCollisions |= uint8_t ( rest & ( 0 - rest ) );
+}
+//-----------------------------------------------------------------------------
+
+// What a fetch changes about a sprite, as long as none of them is visible
+sidinline void Vic::loadHiddenSprite ( const VicCycle& cycle ) noexcept
+{
+	const auto	bit = uint8_t ( 1 << cycle.sprite );
+
+	if ( cycle.fetch == fetchSpritePointer )
+	{
+		s.spritesHalted |= bit;
+	}
+	else
+	{
+		s.spritesHalted &= uint8_t ( ~bit );
+		s.spriteShift[ cycle.sprite ] = s.sprites[ cycle.sprite ].data;
+	}
 }
 //-----------------------------------------------------------------------------
 
@@ -587,8 +752,29 @@ void Vic::drawSettledSprites ( const VicCycle& cycle, Cell& cell ) noexcept
 {
 	const auto	changesSprites = cycle.isSpriteFetch () || cycle.has ( spriteDisplay );
 
-	if ( ! s.spritesActive && ! changesSprites && ! canSpriteStart ( cycle.x ) )
+	if ( ! changesSprites )
+	{
+		const auto	starting = getSpritesToStart ( cycle.x );
+
+		if ( ! ( s.spritesActive | starting ) )
+			return;
+
+		if ( canDrawSpriteCells () )
+		{
+			drawSpriteCell ( cycle.x, starting, cell );
+			return;
+		}
+	}
+	else if ( ! s.spritesActive && ! ( getSpritesAt ( cycle.x ) & ( s.spritesPending | s.spriteDisplay ) ) )
+	{
+		if ( cycle.has ( spriteDisplay ) )
+			s.spritesPending = s.spriteDisplay;
+
+		if ( cycle.isSpriteFetch () )
+			loadHiddenSprite ( cycle );
+
 		return;
+	}
 
 	Pixels	pixels;
 
@@ -634,23 +820,9 @@ void Vic::drawSettled ( const VicCycle& cycle ) noexcept
 	loadGraphics ( cycle );
 
 	if ( s.spritesActive | s.spritesPending | s.spriteDisplay )
-	{
 		drawSettledSprites ( cycle, cell );
-	}
 	else if ( cycle.isSpriteFetch () )
-	{
-		const auto	bit = uint8_t ( 1 << cycle.sprite );
-
-		if ( cycle.fetch == fetchSpritePointer )
-		{
-			s.spritesHalted |= bit;
-		}
-		else
-		{
-			s.spritesHalted &= uint8_t ( ~bit );
-			s.spriteShift[ cycle.sprite ] = s.sprites[ cycle.sprite ].data;
-		}
-	}
+		loadHiddenSprite ( cycle );
 
 	drawSettledBorder ( cell );
 
@@ -662,7 +834,47 @@ void Vic::drawSettled ( const VicCycle& cycle ) noexcept
 //-----------------------------------------------------------------------------
 
 /**
-* Between the borders, where nothing but characters is fetched and drawn. Also when the border covers them
+* @return how many it has done. It stops behind the last sprite, and when a collision can make an interrupt
+*/
+template <typename DrawColumn>
+sidinline unsigned Vic::drawColumnsWithSprites ( const unsigned x, const unsigned maxColumns, DrawColumn&& drawColumn ) noexcept
+{
+	const auto	canSpriteSprite = s.spriteSpriteCollisions == 0;
+	const auto	canSpriteBackground = s.spriteBackgroundCollisions == 0;
+
+	auto	columns = 0u;
+	auto	hasSpriteSprite = false;
+	auto	hasSpriteBackground = false;
+
+	do
+	{
+		const auto	columnX = x + columns * 8;
+
+		drawColumn ( [ & ] ( Cell& cell ) sidinline_lambda	{	drawSpriteCell ( columnX, getSpritesToStart ( columnX ), cell );	} );
+		++columns;
+
+		hasSpriteSprite = canSpriteSprite && s.spriteSpriteCollisions;
+		hasSpriteBackground = canSpriteBackground && s.spriteBackgroundCollisions;
+	}
+	while ( columns < maxColumns && s.spritesActive && ! hasSpriteSprite && ! hasSpriteBackground );
+
+	// They belong to the last one of these cycles
+	clockedTime += columns - 1;
+
+	if ( hasSpriteSprite )
+		setInterrupt ( spriteSpriteInterrupt );
+
+	if ( hasSpriteBackground )
+		setInterrupt ( spriteBackgroundInterrupt );
+
+	clockedTime -= columns - 1;
+
+	return columns;
+}
+//-----------------------------------------------------------------------------
+
+/**
+* Between the borders, where nothing but characters is fetched. Also when the border covers them, and with sprites on them
 *
 * @return how many cycles it has done, 0 = none because something else is going on
 */
@@ -672,17 +884,27 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 	const auto	firstCycle = matrixBusStart + 6;
 	const auto	endCycle = matrixBusEnd - 1;
 
-	if ( s.lineCycle < firstCycle || s.lineCycle >= endCycle || s.cyclesUntilSettled || s.spritesActive || s.wasBorder != s.isBorder || ( s.isBadLine && s.cyclesUntilBus ) )
+	if ( s.lineCycle < firstCycle || s.lineCycle >= endCycle || s.cyclesUntilSettled || s.wasBorder != s.isBorder || ( s.isBadLine && s.cyclesUntilBus ) )
 		return 0;
 
-	// Up to the next sprite
-	const auto	x = timing->cycles[ s.lineCycle ].x;
-	const auto	waiting = unsigned ( s.spritesPending & ~s.spritesHalted );
+	const auto	x = unsigned ( timing->cycles[ s.lineCycle ].x );
+	const auto	hasSprites = s.spritesActive || ( s.spritesPending && getSpritesToStart ( x ) );
 	auto		columns = std::min ( maxColumns, endCycle - s.lineCycle );
 
-	for ( auto i = 0u; waiting >> i; ++i )
-		if ( ( waiting >> i & 1 ) && s.spriteX[ i ] >= x )
-			columns = std::min ( columns, ( s.spriteX[ i ] - x ) / 8u );
+	if ( hasSprites )
+	{
+		if ( ! canDrawSpriteCells () )
+			return 0;
+	}
+	else
+	{
+		// Up to the next one
+		const auto	waiting = unsigned ( s.spritesPending & ~s.spritesHalted );
+
+		for ( auto i = 0u; waiting >> i; ++i )
+			if ( ( waiting >> i & 1 ) && s.spriteX[ i ] >= x )
+				columns = std::min ( columns, ( s.spriteX[ i ] - x ) / 8u );
+	}
 
 	if ( ! columns )
 		return 0;
@@ -725,7 +947,7 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 		line += 8;
 	};
 
-	const auto	isEmpty = columns > 2 && s.isVerticalBorder && s.isBorder && ! s.isBadLine && ! ( s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel );
+	const auto	isEmpty = columns > 2 && ! hasSprites && s.isVerticalBorder && s.isBorder && ! s.isBadLine && ! ( s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel );
 
 	// At 2 MHz every column is something else
 	if ( isForC128 && isFast () && ! isEmpty )
@@ -755,7 +977,7 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 	}
 	else
 	{
-		for ( auto i = 0u; i < columns; ++i )
+		auto drawColumn = [ & ] ( auto&& drawSprites ) sidinline_lambda
 		{
 			if ( s.isIdle )
 			{
@@ -768,8 +990,9 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 				s.vc = ( s.vc + 1 ) & 0x3FF;
 			}
 
-			const auto	cell = drawSettledGraphics ();
+			auto	cell = drawSettledGraphics ();
 
+			drawSprites ( cell );
 			loadGraphics ( cycle );
 			draw ( s.isBorder ? border : cell.colors );
 
@@ -779,7 +1002,13 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 				s.colors[ s.column ] = machine.getColorRam ().read ( s.vc );
 				colorPages |= 1u << ( s.vc >> 8 );
 			}
-		}
+		};
+
+		if ( hasSprites )
+			columns = drawColumnsWithSprites ( x, columns, drawColumn );
+		else
+			for ( auto i = 0u; i < columns; ++i )
+				drawColumn ( [] ( Cell& )	{} );
 
 		if ( recordedLine )
 		{

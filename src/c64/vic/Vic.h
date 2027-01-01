@@ -565,10 +565,17 @@ private:
 	[[ nodiscard ]] bool isMulticolor ( const Graphics& graphics ) const noexcept;
 	[[ nodiscard ]] Cell getCell ( const Graphics& graphics, uint64_t kinds ) const noexcept;
 	[[ nodiscard ]] Cell drawSettledGraphics () noexcept;
-	[[ nodiscard ]] bool canSpriteStart ( unsigned x ) const noexcept;
+	[[ nodiscard ]] uint8_t getSpritesAt ( unsigned x ) const noexcept;
+	[[ nodiscard ]] uint8_t getSpritesToStart ( unsigned x ) const noexcept;
+	[[ nodiscard ]] bool canDrawSpriteCells () const noexcept;
+	[[ nodiscard ]] uint64_t shiftSprite ( size_t index, unsigned first ) noexcept;
+	void drawSpriteCell ( unsigned x, uint8_t starting, Cell& cell ) noexcept;
+	void loadHiddenSprite ( const VicCycle& cycle ) noexcept;
 	void drawSettledSprites ( const VicCycle& cycle, Cell& cell ) noexcept;
 	void drawSettledBorder ( Cell& cell ) noexcept;
 	void drawSettled ( const VicCycle& cycle ) noexcept;
+	template <typename DrawColumn>
+	[[ nodiscard ]] unsigned drawColumnsWithSprites ( unsigned x, unsigned maxColumns, DrawColumn&& drawColumn ) noexcept;
 	template <bool isForC128>
 	[[ nodiscard ]] unsigned drawColumns ( unsigned maxColumns ) noexcept;
 	[[ nodiscard ]] bool isOnlyBorder () const noexcept;
