@@ -24,9 +24,11 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include "../../EventCallback.h"
 #include "../../EventScheduler.h"
+#include "BusLog.h"
 #include "CpuMemory.h"
 #include "Flags.h"
 
@@ -35,7 +37,9 @@ namespace libUltra64::c64
 
 /**
 * The 6510, and the 6502 in a disk drive. Every cycle of an instruction is a function of its own, they're chained in a table. As long
-* as nothing can interrupt them, runInstructions () does whole instructions instead
+* as nothing can interrupt them, runInstructions () does whole instructions instead.
+*
+* As the 8502 of a C128 it can also run at 2 MHz. Then it works in both halves of a cycle, one by one and without the chain
 */
 class Cpu final
 {
@@ -70,16 +74,56 @@ public:
 
 	[[ nodiscard ]] uint16_t getProgramCounter () const noexcept	{	return programCounter;	}
 
+	/**
+	* 2 MHz or back to 1, from the next cycle on. The RAM still needs its refresh, so there the CPU only has the second half
+	*
+	* @param cyclesSinceRefresh how long ago the last line's refresh has started
+	*/
+	void setFast ( bool shouldBeFast, unsigned cyclesSinceRefresh, unsigned cyclesPerLine ) noexcept;
+	[[ nodiscard ]] bool isFast () const noexcept	{	return isFastWanted;	}
+
+	// A RAM expansion takes the bus. At 2 MHz that's the only one who stops the CPU, and RDY doesn't
+	void setDma ( bool isActive ) noexcept;
+
+	// At 2 MHz, nothing = it didn't have the bus then
+	[[ nodiscard ]] std::optional<uint8_t> getFastByte ( const event_clock_t halfCycle ) const noexcept	{	return busLog.find ( halfCycle );	}
+
+	// At 1 MHz it's the one from the last cycle. In a stopped CPU, the one it wants to read
+	[[ nodiscard ]] uint8_t getBusByte () const noexcept;
+
 private:
+	// Where a cycle reads or writes. At 2 MHz the CPU has to know that before, because the chips make it wait
+	enum class Access : uint8_t
+	{
+		memory,				// the zero page, the stack or a vector
+		programCounter,
+		effectiveAddress,
+		changedAddress,		// almost the one above, the value gets into it
+		pointer,
+	};
+
 	struct TableEntry
 	{
 		void ( *run ) ( Cpu& ) = nullptr;
 		bool	isWrite = false;
+		Access	access = Access::memory;
 	};
 
 	// Each opcode has 8 entries for its cycles
 	using CycleTable = std::array<TableEntry, 0x100 << 3>;
 	static const CycleTable	cycleTable;
+
+	// The same for 2 MHz. The VIC sees every byte there, so cycles that are for nothing have to read the right one
+	static const CycleTable	fastCycleTable;
+
+	// For both tables
+	struct Cycle
+	{
+		TableEntry	slow;
+		TableEntry	fast;
+	};
+
+	using Cycles = std::array<Cycle, 0x100 << 3>;
 
 	// For interruptCycle, further away than any cycle of the table
 	static constexpr int	noInterrupt = 65536;
@@ -127,33 +171,100 @@ private:
 	uint8_t		x = 0;
 	uint8_t		y = 0;
 
+	// The last one it has read or written cycle by cycle
+	uint8_t		busByte = 0;
+
+	// RDY has stopped it at a read
+	bool		isStoppedAtRead = false;
+
+	//
+	// 2 MHz
+	//
+	bool	isFastWanted = false;
+	bool	isRunningFast = false;		// stays for the last half of a cycle
+	bool	isFirstFastCycle = false;
+	bool	isBusAvailable = true;		// RDY as it really is, the CPU only looks at it again when it gets slow
+	bool	losesNextHalf = false;
+
+	bool	isDmaActive = false;
+	bool	isWaitingForDma = false;
+
+	// 0 = there's nothing to remove
+	int		cyclesUntilIrqRemoval = 0;
+
+	// All in half cycles
+	event_clock_t	lastFastCycle = -1;
+	event_clock_t	hiddenCycle = -1;		// the VIC still had the bus there
+	event_clock_t	refreshStart = 0;
+	event_clock_t	refreshPeriod = 0;
+
+	BusLog	busLog;
+
 	void eventWithoutSteals () noexcept;
 	void eventWithSteals () noexcept;
+	void eventFast () noexcept;
+	void changeSpeed () noexcept;
 	void removeIrq () noexcept;
 
-	// Only one of the first two is scheduled at a time, it depends on RDY
+	// Only one of the first three is scheduled at a time, it depends on RDY and the speed
 	FastEventCallback<Cpu, &Cpu::eventWithoutSteals>	noStealEvent;
 	FastEventCallback<Cpu, &Cpu::eventWithSteals>		stealEvent;
+	FastEventCallback<Cpu, &Cpu::eventFast>				fastEvent;
+	FastEventCallback<Cpu, &Cpu::changeSpeed>			changeSpeedEvent;
 	FastEventCallback<Cpu, &Cpu::removeIrq>				removeIrqEvent;
 
 	template <void ( Cpu::*function ) ()>
 	static void runCycle ( Cpu& self );
 
 	template <void ( Cpu::*function ) ()>
-	[[ nodiscard ]] static constexpr TableEntry read () noexcept	{	return { &runCycle<function>, false };	}
+	static void runFastCycle ( Cpu& self )		{	( self.*function ) ();	}
 
 	template <void ( Cpu::*function ) ()>
-	[[ nodiscard ]] static constexpr TableEntry write () noexcept	{	return { &runCycle<function>, true };	}
+	[[ nodiscard ]] static constexpr Access getAccess () noexcept;
+
+	/**
+	* @tparam fastFunction what it does at 2 MHz, if that's something else
+	*/
+	template <void ( Cpu::*function ) (), void ( Cpu::*fastFunction ) () = function>
+	[[ nodiscard ]] static constexpr Cycle read () noexcept
+	{
+		constexpr auto	access = getAccess<function> ();
+
+		return { { &runCycle<function>, false, access }, { &runFastCycle<fastFunction>, false, access } };
+	}
+
+	template <void ( Cpu::*function ) ()>
+	[[ nodiscard ]] static constexpr Cycle write () noexcept
+	{
+		constexpr auto	access = getAccess<function> ();
+
+		return { { &runCycle<function>, true, access }, { &runFastCycle<function>, true, access } };
+	}
 
 	[[ nodiscard ]] static constexpr int firstCycle ( const int opcode ) noexcept	{	return opcode << 3;	}
-	[[ nodiscard ]] static constexpr CycleTable buildCycleTable () noexcept;
+	[[ nodiscard ]] static constexpr Cycles buildCycles () noexcept;
+	[[ nodiscard ]] static constexpr CycleTable buildCycleTable ( bool isForFast ) noexcept;
 
 	sidinline void initialize () noexcept;
 
+	template <bool isFast>
 	void runInstructions () noexcept;
 
-	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return bus.cpuRead ( address );		}
-	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	bus.cpuWrite ( address, value );	}
+	sidinline uint8_t cpuRead ( const uint16_t address ) noexcept						{	return busByte = bus.cpuRead ( address );		}
+	sidinline void cpuWrite ( const uint16_t address, const uint8_t value ) noexcept	{	bus.cpuWrite ( address, busByte = value );	}
+
+	void stopAtRead () noexcept;
+	[[ nodiscard ]] bool isStopped () const noexcept	{	return ! rdy && ! isRunningFast;	}
+
+	// 2 MHz
+	[[ nodiscard ]] static constexpr bool isFirstHalf ( const event_clock_t halfCycle ) noexcept	{	return ( halfCycle & 1 ) == 0;	}
+	[[ nodiscard ]] bool isRefreshing ( event_clock_t halfCycle ) noexcept;
+	[[ nodiscard ]] bool isIoAccess ( const TableEntry& entry ) const noexcept;
+	[[ nodiscard ]] std::optional<uint16_t> getAddress ( Access access ) const noexcept;
+	[[ nodiscard ]] int getFreeHalfCycles () noexcept;
+	[[ nodiscard ]] int getCyclesInThisHalf () const noexcept;
+	[[ nodiscard ]] bool goToNextFastCycle () noexcept;
+	void leaveFast () noexcept;
 
 	// Interrupts
 	[[ nodiscard ]] sidinline bool hasInterrupt () const noexcept	{	return isNmiPending || ( isIrqAsserted && ! flags.getI () );	}
@@ -180,6 +291,12 @@ private:
 	sidinline void throwAwayFetch () noexcept;
 	sidinline void throwAwayRead () noexcept;
 	sidinline void wasteCycle () noexcept;
+
+	// What cycles without any effect really read
+	void readWithoutX () noexcept;
+	void readWithoutY () noexcept;
+	void readStack () noexcept;
+	void readPointerWithoutX () noexcept;
 
 	sidinline void fetchDataByte () noexcept;
 	sidinline void fetchLowAddr () noexcept;
@@ -250,6 +367,7 @@ private:
 	sidinline void inx () noexcept;
 	sidinline void iny () noexcept;
 	sidinline void jmp () noexcept;
+	sidinline void jump () noexcept;
 	sidinline void lda () noexcept;
 	sidinline void ldx () noexcept;
 	sidinline void ldy () noexcept;

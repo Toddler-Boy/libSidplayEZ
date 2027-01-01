@@ -146,7 +146,7 @@ Vic::LineStart Vic::getLineStart () const noexcept
 bool Vic::canKeepLine () noexcept
 {
 	const auto	lastLine = std::exchange ( recordedLine, nullptr );
-	const auto	isSettled = s.cyclesUntilSettled == 0;
+	const auto	isSettled = s.cyclesUntilSettled == 0 && ! isFast ();
 	const auto	isBorderOnly = isOnlyBorder ();
 
 	auto&	line = lines[ s.line ];
@@ -381,7 +381,7 @@ void Vic::keepLine () noexcept
 	if ( s.spriteDma >> cycle.sprite & 1 )
 		s.lastReadByte = cycle.fetch == fetchSpritePointer ? sprite.pointer : uint8_t ( sprite.data >> 8 );
 	else
-		s.lastReadByte = fetchFirstHalf ( cycle );
+		s.lastReadByte = fetchFirstHalf ( cycle, clockedTime );
 }
 //-----------------------------------------------------------------------------
 
@@ -439,13 +439,19 @@ void Vic::keepSprites ( const KeptLine& line, const LineStart& end ) noexcept
 void Vic::fetchIdleSprites ( const uint8_t sprites, const event_clock_t time ) noexcept
 {
 	const auto	cyclesPerLine = timing->cyclesPerLine;
-	const auto	noData = uint32_t ( readMemory ( 0x3FFF ) ) << 8;
+	const auto	noData = readMemory ( 0x3FFF );
 
-	auto getLastByte = [ & ] ( const unsigned cycle )
+	auto getLastTime = [ & ] ( const unsigned cycle )
 	{
-		const auto	age = cycle < lineStart ? lineStart - cycle : lineStart + cyclesPerLine - cycle;
+		return time - ( cycle < lineStart ? lineStart - cycle : lineStart + cyclesPerLine - cycle );
+	};
 
-		return uint32_t ( getRegisterByte ( cycle, time - age ) );
+	auto getLastByte = [ & ] ( const unsigned cycle )	{	return uint32_t ( getRegisterByte ( cycle, getLastTime ( cycle ) ) );	};
+
+	// In the first half of a cycle
+	auto getNoData = [ & ] ( const unsigned cycle )
+	{
+		return uint32_t ( isFast () ? machine.getFastCpuByte ( getLastTime ( cycle ), EVENT_CLOCK_PHI1 ).value_or ( noData ) : noData );
 	};
 
 	for ( auto i = size_t ( 0 ); sprites >> i; ++i )
@@ -456,7 +462,7 @@ void Vic::fetchIdleSprites ( const uint8_t sprites, const event_clock_t time ) n
 		const auto	first = spriteFetchStart[ i ];
 		const auto	second = first + 1 == cyclesPerLine ? 0 : first + 1;
 
-		s.sprites[ i ].data = getLastByte ( first ) << 16 | noData | getLastByte ( second );
+		s.sprites[ i ].data = getLastByte ( first ) << 16 | getNoData ( second ) << 8 | getLastByte ( second );
 		s.spriteShift[ i ] = s.sprites[ i ].data;
 	}
 }

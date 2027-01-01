@@ -46,6 +46,7 @@ void Vic::setModel ( const Model model ) noexcept
 
 	auto find = [ this ] ( auto&& predicate )	{	return unsigned ( std::find_if ( timing->cycles, timing->cycles + timing->cyclesPerLine, predicate ) - timing->cycles );	};
 
+	refreshStart = find ( [] ( const VicCycle& cycle )	{	return cycle.fetch == fetchRefresh;	} );
 	matrixBusStart = find ( [] ( const VicCycle& cycle )	{	return cycle.has ( matrixBus );	} );
 	matrixBusEnd = matrixBusStart + unsigned ( std::count_if ( timing->cycles, timing->cycles + timing->cyclesPerLine, [] ( const VicCycle& cycle )	{	return cycle.has ( matrixBus );	} ) );
 	spriteDmaStart = find ( [] ( const VicCycle& cycle )	{	return cycle.has ( spriteDma );	} );
@@ -208,12 +209,17 @@ unsigned Vic::getQuietCycles () const noexcept
 	const auto	interrupts = isInterruptActive ? 0 : s.regs[ 0x1A ];
 	const auto	sprites = s.regs[ 0x15 ] | s.spriteDma | s.spriteDisplay | s.spritesPending | s.spritesActive;
 
+	const auto	readsFromCpu = s.isBadLine && isBusTaken && s.cyclesUntilBus && ! isFast ();
+
 	// The first cycle of a frame still counts as the last line. A bad line that starts too late reads what the CPU does,
 	// and a collision isn't known before the pixels are
-	if ( s.isFrameStart || ( s.isBadLine && s.cyclesUntilBus % 4 ) || ( sprites && ( interrupts & ( spriteSpriteInterrupt | spriteBackgroundInterrupt ) ) ) )
+	if ( s.isFrameStart || readsFromCpu || ( sprites && ( interrupts & ( spriteSpriteInterrupt | spriteBackgroundInterrupt ) ) ) )
 		return 1;
 
-	auto	quiet = cyclesPerLine * timing->numLines;
+	// The CPU's bytes don't stay forever
+	constexpr auto	longestFastSleep = BusLog::numCycles / 2;
+
+	auto	quiet = isFast () ? longestFastSleep : cyclesPerLine * timing->numLines;
 
 	auto waitForLine = [ & ] ( const unsigned line, const unsigned cycle )
 	{
@@ -274,6 +280,9 @@ void Vic::clock () noexcept
 
 	fetchSpritesSecondHalf ( lastCycle );
 
+	if ( s.isMatrixFromCpu )
+		fetchMatrixFromCpu ();
+
 	if ( ++s.lineCycle == timing->cyclesPerLine )
 		s.lineCycle = 0;
 
@@ -282,7 +291,7 @@ void Vic::clock () noexcept
 	//
 	// The first half belongs to the VIC
 	//
-	s.lastReadByte = fetchFirstHalf ( cycle );
+	s.lastReadByte = fetchFirstHalf ( cycle, clockedTime + 1 );
 	checkSideBorders ( cycle );
 
 	// Only the first collision makes an interrupt, until the register gets read
@@ -325,6 +334,7 @@ void Vic::clock () noexcept
 
 	s.memoryBank = s.nextMemoryBank;
 	s.oldControl = s.regs[ 0x11 ];
+	s.wasFast = isFast ();
 
 	if ( s.isLightpenPending )
 	{
@@ -528,8 +538,8 @@ void Vic::clockBus ( const VicCycle& cycle ) noexcept
 {
 	const auto	needsBus = ( s.isBadLine && cycle.has ( matrixBus ) ) || ( s.spriteDma & cycle.spriteBus );
 
-	// The first of these cycles counts already
-	if ( ! needsBus )
+	// The first of these cycles counts already. A CPU that was fast until now only notices it in the next one
+	if ( ! needsBus || s.wasFast )
 		s.cyclesUntilBus = 3 + 1;
 	else if ( s.cyclesUntilBus )
 		--s.cyclesUntilBus;
@@ -631,7 +641,9 @@ uint8_t Vic::getLastReadByte () noexcept
 
 void Vic::keepRegisterByte ( const unsigned cycle, const uint8_t value ) noexcept
 {
-	if ( ! timing->cycles[ cycle ].isSpriteFetch () )
+	const auto	isMatrixFetch = timing->isForC128 && timing->cycles[ cycle ].has ( matrixFetch );
+
+	if ( ! timing->cycles[ cycle ].isSpriteFetch () && ! isMatrixFetch )
 		return;
 
 	// The one from the line before is still waiting
@@ -686,8 +698,16 @@ uint8_t Vic::peek ( const uint16_t address ) noexcept
 			unsettle ();
 			break;
 
+		case 0x2F:
+			value = uint8_t ( timing->isForC128 ? value | 0xF8 : 0xFF );
+			break;
+
+		case speedRegister:
+			value = uint8_t ( timing->isForC128 ? value | 0xFC : 0xFF );
+			break;
+
 		default:
-			if ( reg >= 0x2F )
+			if ( reg > speedRegister )
 				value = 0xFF;
 			else if ( reg >= 0x20 )
 				value |= 0xF0;
@@ -718,6 +738,12 @@ void Vic::poke ( const uint16_t address, const uint8_t value ) noexcept
 	const auto	reg = size_t ( address & 0x3F );
 
 	keepRegisterByte ( getBeam ().cycle, value );
+
+	if ( timing->isForC128 && ( reg == 0x2F || reg == speedRegister ) )
+	{
+		pokeForC128 ( reg, value );
+		return;
+	}
 
 	if ( hasNoEffect ( reg, value ) )
 		return;
@@ -777,6 +803,28 @@ void Vic::poke ( const uint16_t address, const uint8_t value ) noexcept
 
 	if ( changesTiming )
 		wakeUp ();
+}
+//-----------------------------------------------------------------------------
+
+void Vic::pokeForC128 ( const size_t reg, const uint8_t value ) noexcept
+{
+	const auto	changesSpeed = reg == speedRegister && ( value & 1 ) != uint8_t ( isFast () );
+
+	if ( changesSpeed )
+	{
+		catchUp ();
+		unsettle ();
+	}
+
+	s.regs[ reg ] = value;
+
+	if ( ! changesSpeed )
+		return;
+
+	const auto	cyclesPerLine = timing->cyclesPerLine;
+
+	machine.setFastCpu ( isFast (), ( getBeam ().cycle + cyclesPerLine - refreshStart ) % cyclesPerLine, cyclesPerLine );
+	wakeUp ();
 }
 //-----------------------------------------------------------------------------
 

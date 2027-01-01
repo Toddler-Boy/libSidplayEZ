@@ -190,7 +190,7 @@ void Vic::setMemoryBank ( const uint16_t address, const bool isByDirection ) noe
 	const auto	difference = s.nextMemoryBank ^ address;
 	const auto	isLater = isByDirection && address < s.nextMemoryBank && difference != 0xC000;
 
-	if ( timing->isOldChip )
+	if ( timing->isOldChip || timing->isForC128 )
 		s.memoryBank = address;
 	else if ( difference == 0xC000 && address != 0 && address != 0xC000 )
 		s.memoryBank = 0xC000;
@@ -220,8 +220,16 @@ uint8_t Vic::readForLine ( const uint16_t address ) noexcept
 }
 //-----------------------------------------------------------------------------
 
-uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
+uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle, const event_clock_t time ) noexcept
 {
+	// The CPU leaves the refresh alone
+	if ( isFast () || s.wasFast )
+		if ( const auto data = machine.getFastCpuByte ( time, EVENT_CLOCK_PHI1 ) )
+		{
+			fetchFromCpu ( cycle, *data );
+			return *data;
+		}
+
 	switch ( cycle.fetch )
 	{
 		case fetchRefresh:	return readMemory ( uint16_t ( 0x3F00 | s.refreshCounter-- ) );
@@ -249,6 +257,53 @@ uint8_t Vic::fetchFirstHalf ( const VicCycle& cycle ) noexcept
 }
 //-----------------------------------------------------------------------------
 
+// The counters go on as if it was from the memory
+void Vic::fetchFromCpu ( const VicCycle& cycle, const uint8_t data ) noexcept
+{
+	auto&	sprite = s.sprites[ cycle.sprite ];
+
+	switch ( cycle.fetch )
+	{
+		case fetchGraphics:
+			s.graphics = data;
+
+			if ( ! s.isIdle )
+				goToNextColumn ();
+			break;
+
+		case fetchSpritePointer:
+			sprite.pointer = data;
+
+			// The rest can still come from the memory
+			if ( s.spriteDma >> cycle.sprite & 1 )
+				watch ( s.memoryBank, 1ull << ( data >> 2 ) );
+			break;
+
+		case fetchSpriteData:
+			sprite.data = ( sprite.data & 0xFF00FF ) | uint32_t ( data ) << 8;
+
+			if ( s.spriteDma >> cycle.sprite & 1 )
+				sprite.mc = ( sprite.mc + 1 ) & 0x3F;
+			break;
+
+		case fetchIdle:
+		case fetchRefresh:
+			break;
+	}
+}
+//-----------------------------------------------------------------------------
+
+// All of it is from the last cycle
+void Vic::fetchMatrixFromCpu () noexcept
+{
+	const auto	byte = s.wasFast ? machine.getFastCpuByte ( clockedTime, EVENT_CLOCK_PHI2 ).value_or ( 0xFF ) : machine.getCpuByte ();
+
+	s.isMatrixFromCpu = false;
+	s.matrix[ s.column ] = getRegisterByte ( s.lineCycle, clockedTime );
+	s.colors[ s.column ] = byte & 0x0F;
+}
+//-----------------------------------------------------------------------------
+
 uint8_t Vic::fetchSpriteByte ( Sprite& sprite ) noexcept
 {
 	const auto	data = readForLine ( uint16_t ( sprite.pointer << 6 | sprite.mc ) );
@@ -272,7 +327,7 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 	{
 		const auto	memory = fetchSpriteByte ( sprite );
 
-		if ( ! s.cyclesUntilBus )
+		if ( ! s.cyclesUntilBus && ! s.wasFast )
 			data = memory;
 		else
 			recordedLine = nullptr;
@@ -287,7 +342,12 @@ void Vic::fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept
 
 void Vic::fetchMatrixAndColor () noexcept
 {
-	if ( s.cyclesUntilBus )
+	if ( isFast () || ( s.cyclesUntilBus && timing->isForC128 ) )
+	{
+		s.isMatrixFromCpu = true;
+		recordedLine = nullptr;
+	}
+	else if ( s.cyclesUntilBus )
 	{
 		// The CPU still has the bus: no character, and the color comes from the byte the CPU wants to read
 		s.matrix[ s.column ] = 0xFF;
@@ -341,10 +401,16 @@ uint8_t Vic::fetchGraphicsByte () noexcept
 		}
 	}
 
-	s.column = uint8_t ( s.column + 1 );
-	s.vc = ( s.vc + 1 ) & 0x3FF;
+	goToNextColumn ();
 
 	return readForLine ( address );
+}
+//-----------------------------------------------------------------------------
+
+void Vic::goToNextColumn () noexcept
+{
+	s.column = uint8_t ( s.column + 1 );
+	s.vc = ( s.vc + 1 ) & 0x3FF;
 }
 //-----------------------------------------------------------------------------
 

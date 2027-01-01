@@ -311,6 +311,9 @@ void Machine::reset () noexcept
 
 	lastIrqCycles = 0;
 	irqStart = 0;
+
+	fastCycles = 0;
+	fastStart = 0;
 }
 //-----------------------------------------------------------------------------
 
@@ -420,6 +423,17 @@ void Machine::setDma ( const bool isActive ) noexcept
 
 	if ( isBusAvailable )
 		cpu.setRdy ( ! isDmaActive );
+
+	cpu.setDma ( isDmaActive );
+}
+//-----------------------------------------------------------------------------
+
+void Machine::setFastCpu ( const bool isFast, const unsigned cyclesSinceRefresh, const unsigned cyclesPerLine ) noexcept
+{
+	fastCycles = getFastCycles ();
+	fastStart = eventScheduler.getTime ( EVENT_CLOCK_PHI1 );
+
+	cpu.setFast ( isFast, cyclesSinceRefresh, cyclesPerLine );
 }
 //-----------------------------------------------------------------------------
 

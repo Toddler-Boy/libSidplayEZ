@@ -129,7 +129,9 @@ void Mmu::writeOther ( const uint16_t address, const uint8_t value ) noexcept
 		if ( trigger == Trigger::fired )
 			return;
 
-		ramExpansion->trigger ();
+		// It only looks at the bus in the second half of a cycle, at 2 MHz the CPU can also write in the first one
+		if ( eventScheduler.phase () == EVENT_CLOCK_PHI2 )
+			ramExpansion->trigger ();
 	}
 
 	if ( isIoVisible () && address >> 12 == 0xD )

@@ -43,7 +43,10 @@ public:
 	[[ nodiscard ]] sidinline const uint8_t* const* getReadMap () const noexcept	{	return readMap.data ();		}
 	[[ nodiscard ]] sidinline uint8_t* const* getWriteMap () const noexcept			{	return writeMap.data ();	}
 
-	// Only in the second half of a cycle, that's when the chips expect the CPU
+	// Only in a C64: does a chip answer there?
+	[[ nodiscard ]] sidinline bool isIo ( const uint16_t address ) const noexcept	{	return address >> 12 == 0xD && ! readMap[ address >> chunkBits ];	}
+
+	// The chips expect the CPU in the second half of a cycle
 	[[ nodiscard ]] sidinline uint8_t cpuRead ( const uint16_t address ) noexcept
 	{
 		if ( const auto memory = readMap[ address >> chunkBits ]; memory && ! isPort ( address ) ) [[ likely ]]

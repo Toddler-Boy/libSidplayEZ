@@ -724,9 +724,13 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 		line += 8;
 	};
 
-	const auto	isEmpty = s.isVerticalBorder && s.isBorder && ! s.isBadLine && ! ( s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel );
+	const auto	isEmpty = columns > 2 && s.isVerticalBorder && s.isBorder && ! s.isBadLine && ! ( s.shown.pixels | s.next.pixels | s.fetched.pixels | s.pixel );
 
-	if ( isEmpty && columns > 2 )
+	// At 2 MHz every column is something else
+	if ( isFast () && ! isEmpty )
+		return 0;
+
+	if ( isEmpty )
 	{
 		for ( auto i = 0u; i < columns; ++i )
 			draw ( border );
@@ -782,6 +786,9 @@ unsigned Vic::drawColumns ( const unsigned maxColumns ) noexcept
 			recordedLine->colorPages |= uint8_t ( colorPages );
 		}
 	}
+
+	if ( isFast () )
+		s.graphics = machine.getFastCpuByte ( clockedTime + columns, EVENT_CLOCK_PHI1 ).value_or ( s.graphics );
 
 	s.lastReadByte = s.graphics;
 	s.lineCycle += columns;
@@ -879,7 +886,7 @@ unsigned Vic::drawBorderLines ( const unsigned maxCycles ) noexcept
 
 	fetchIdleSprites ( 0xFF, clockedTime + numCycles );
 
-	s.lastReadByte = fetchFirstHalf ( timing->cycles[ lineStart ] );
+	s.lastReadByte = fetchFirstHalf ( timing->cycles[ lineStart ], clockedTime + numCycles );
 	s.oldControl = s.regs[ 0x11 ];
 
 	return numCycles;

@@ -239,14 +239,16 @@ const VicTiming& getVicTiming ( const VideoChip::Model model ) noexcept
 	// In the order of VideoChip::Model
 	static constexpr VicTiming	timings[] =
 	{
-		{ oldNtscCycles, 64, 262, 20, 8, 247, true, true },	// 6567R56A
-		{ ntscCycles, 65, 263, 20, 8, 247, true, false },		// 6567R8
-		{ palCycles, 63, 312, 0, 16, 272, true, false },		// 6569
-		{ ntscCycles, 65, 312, 0, 16, 272, true, false },		// 6572
-		{ ntscCycles, 65, 263, 20, 8, 247, true, false },		// 6573
-		{ palCycles, 63, 312, 0, 16, 272, true, true },		// 6569R1
-		{ ntscCycles, 65, 263, 20, 8, 247, false, false },		// 8562
-		{ palCycles, 63, 312, 0, 16, 272, false, false },		// 8565
+		{ oldNtscCycles, 64, 262, 20, 8, 247, true, true, false },		// 6567R56A
+		{ ntscCycles, 65, 263, 20, 8, 247, true, false, false },		// 6567R8
+		{ palCycles, 63, 312, 0, 16, 272, true, false, false },			// 6569
+		{ ntscCycles, 65, 312, 0, 16, 272, true, false, false },		// 6572
+		{ ntscCycles, 65, 263, 20, 8, 247, true, false, false },		// 6573
+		{ palCycles, 63, 312, 0, 16, 272, true, true, false },			// 6569R1
+		{ ntscCycles, 65, 263, 20, 8, 247, false, false, false },		// 8562
+		{ palCycles, 63, 312, 0, 16, 272, false, false, false },		// 8565
+		{ ntscCycles, 65, 263, 20, 8, 247, false, false, true },		// 8564
+		{ palCycles, 63, 312, 0, 16, 272, false, false, true },			// 8566
 	};
 
 	return timings[ size_t ( model ) ];

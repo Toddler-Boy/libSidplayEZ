@@ -23,6 +23,8 @@
 
 #include "Cpu.h"
 
+#include <algorithm>
+
 namespace libUltra64::c64
 {
 
@@ -30,14 +32,17 @@ namespace libUltra64::c64
 * Whole instructions at once instead of cycle by cycle, for as long as no event comes in between and they
 * only access plain memory. The result is the same. Starts and ends right after the fetch of an opcode,
 * one that isn't in here or gets near a chip is left to the table
+*
+* @tparam isFast at 2 MHz the cycles are half as long, and the VIC wants to know every byte
 */
+template <bool isFast>
 void Cpu::runInstructions () noexcept
 {
 	constexpr auto	longestInstruction = 7;
 	constexpr auto	chunkBits = CpuMemory::chunkBits;
 	constexpr auto	chunkMask = unsigned ( CpuMemory::chunkMask );
 
-	const auto	freeCycles = eventScheduler.freeCycles ();
+	const auto	freeCycles = isFast ? getFreeHalfCycles () : eventScheduler.freeCycles ();
 
 	if ( freeCycles < longestInstruction )
 		return;
@@ -72,6 +77,16 @@ void Cpu::runInstructions () noexcept
 
 	const auto	isDecimal = flags.getD ();
 
+	// Each cycle puts a byte on the bus, so the calls have to be in the right order. What an instruction that doesn't
+	// work out leaves behind gets overwritten when the table does it
+	[[ maybe_unused ]] auto	busTime = eventScheduler.getHalfCycle () + 1;
+
+	auto onBus = [ & ] ( [[ maybe_unused ]] const unsigned value ) sidinline_lambda
+	{
+		if constexpr ( isFast )
+			busLog.add ( busTime++, uint8_t ( value ) );
+	};
+
 	while ( cyclesLeft >= longestInstruction )
 	{
 		// Up to two operand bytes and the next opcode have to be in the same chunk
@@ -83,6 +98,12 @@ void Cpu::runInstructions () noexcept
 
 		const auto	op1 = unsigned ( code[ offset ] );
 		const auto	op2 = unsigned ( code[ offset + 1 ] );
+
+		// Instructions without an operand read it, too
+		if constexpr ( isFast )
+			busTime = eventScheduler.getHalfCycle () + 1 + ( freeCycles - cyclesLeft );
+
+		onBus ( op1 );
 
 		// The addressing modes set these
 		auto	length = 0u;
@@ -107,10 +128,20 @@ void Cpu::runInstructions () noexcept
 			return true;
 		};
 
+		// The address without the index gets read first. In the port that isn't the byte from the RAM
+		auto readUnindexed = [ & ] () sidinline_lambda
+		{
+			if constexpr ( isFast )
+				onBus ( ram[ op1 ] );
+
+			return ! isFast || ! isPort ( op1 );
+		};
+
 		auto zeroPageIndexed = [ & ] ( const unsigned index ) sidinline_lambda
 		{
 			zeroPage ( index );
-			return cycles = 4, true;
+			cycles = 4;
+			return readUnindexed ();
 		};
 
 		auto absolute = [ & ] () sidinline_lambda
@@ -118,6 +149,7 @@ void Cpu::runInstructions () noexcept
 			length = 2;
 			cycles = 4;
 			address = op1 | op2 << 8;
+			onBus ( op2 );
 			return true;
 		};
 
@@ -130,8 +162,15 @@ void Cpu::runInstructions () noexcept
 
 			if ( isFixed || first != address )
 			{
+				const auto	memory = readMap[ first >> chunkBits ];
+
 				++cycles;
-				return readMap[ first >> chunkBits ] && ! isPort ( first );
+
+				if ( ! memory || isPort ( first ) )
+					return false;
+
+				if constexpr ( isFast )
+					onBus ( memory[ first & chunkMask ] );
 			}
 			return true;
 		};
@@ -140,6 +179,7 @@ void Cpu::runInstructions () noexcept
 		{
 			length = 2;
 			cycles = 4;
+			onBus ( op2 );
 			return addIndex ( op1 | op2 << 8, index, isFixed );
 		};
 
@@ -154,14 +194,23 @@ void Cpu::runInstructions () noexcept
 			length = 1;
 			cycles = 6;
 			address = pointer ( addr );
-			return isPointer ( addr );
+
+			const auto	isPlain = readUnindexed ();
+
+			onBus ( address );
+			onBus ( address >> 8 );
+			return isPlain && isPointer ( addr );
 		};
 
 		auto indirectY = [ & ] ( const bool isFixed = false ) sidinline_lambda
 		{
+			const auto	base = pointer ( op1 );
+
 			length = 1;
 			cycles = 5;
-			return isPointer ( op1 ) && addIndex ( pointer ( op1 ), y, isFixed );
+			onBus ( base );
+			onBus ( base >> 8 );
+			return isPointer ( op1 ) && addIndex ( base, y, isFixed );
 		};
 
 		auto load = [ & ] () sidinline_lambda
@@ -172,6 +221,7 @@ void Cpu::runInstructions () noexcept
 				return false;
 
 			v = memory[ address & chunkMask ];
+			onBus ( v );
 			return true;
 		};
 
@@ -183,6 +233,7 @@ void Cpu::runInstructions () noexcept
 				return false;
 
 			memory[ address & 0xFF ] = uint8_t ( value );
+			onBus ( value );
 			return true;
 		};
 
@@ -190,7 +241,12 @@ void Cpu::runInstructions () noexcept
 		auto modify = [ & ] ( auto&& operation ) sidinline_lambda
 		{
 			cycles += 2;
-			return writeMap[ address >> 8 ] && load () && store ( operation ( v ) );
+
+			if ( ! writeMap[ address >> 8 ] || ! load () )
+				return false;
+
+			onBus ( v );
+			return store ( operation ( v ) );
 		};
 
 		auto nz = [ & ] ( const unsigned value ) sidinline_lambda
@@ -245,8 +301,22 @@ void Cpu::runInstructions () noexcept
 			return true;
 		};
 
-		auto push = [ & ] ( const unsigned value ) sidinline_lambda	{	stack[ sp-- ] = uint8_t ( value );	};
-		auto pull = [ & ] () sidinline_lambda						{	return unsigned ( stack[ ++sp ] );	};
+		auto push = [ & ] ( const unsigned value ) sidinline_lambda
+		{
+			stack[ sp-- ] = uint8_t ( value );
+			onBus ( value );
+		};
+
+		// All that come back from the stack read the place below first
+		auto pull = [ & ] () sidinline_lambda
+		{
+			onBus ( stack[ sp ] );
+
+			const auto	value = unsigned ( stack[ ++sp ] );
+
+			onBus ( value );
+			return value;
+		};
 
 		switch ( opcode )
 		{
@@ -430,11 +500,21 @@ void Cpu::runInstructions () noexcept
 				{
 					const auto	next = pc + 1;
 					const auto	target = ( next + unsigned ( int8_t ( op1 ) ) ) & 0xFFFF;
+					const auto	isFar = ( ( next ^ target ) & 0xFF00 ) != 0;
 
 					if ( ! jump ( target ) )
 						goto out;
 
-					cyclesLeft -= ( ( next ^ target ) & 0xFF00 ) ? 4 : 3;
+					onBus ( op2 );
+
+					// From the same page first, then from the right one
+					if constexpr ( isFast )
+						if ( isFar )
+							onBus ( cpuRead ( uint16_t ( ( next & 0xFF00 ) | ( target & 0xFF ) ) ) );
+
+					onBus ( opcode );
+
+					cyclesLeft -= isFar ? 4 : 3;
 					continue;
 				}
 			}
@@ -445,8 +525,11 @@ void Cpu::runInstructions () noexcept
 				const auto	target = op1 | op2 << 8;
 
 				// jmp () has a shortcut for the endless loop of an idle CPU
-				if ( target == pc - 1 || ! jump ( target ) )
+				if ( ( ! isFast && target == pc - 1 ) || ! jump ( target ) )
 					goto out;
+
+				onBus ( op2 );
+				onBus ( opcode );
 
 				cyclesLeft -= 3;
 				continue;
@@ -461,6 +544,14 @@ void Cpu::runInstructions () noexcept
 				if ( ! memory || isPort ( low ) || isPort ( high ) || ! jump ( memory[ low & chunkMask ] | unsigned ( memory[ high & chunkMask ] ) << 8 ) )
 					goto out;
 
+				if constexpr ( isFast )
+				{
+					onBus ( op2 );
+					onBus ( memory[ low & chunkMask ] );
+					onBus ( memory[ high & chunkMask ] );
+					onBus ( opcode );
+				}
+
 				cyclesLeft -= 5;
 				continue;
 			}
@@ -473,8 +564,11 @@ void Cpu::runInstructions () noexcept
 				if ( pc < 0x200 || ! jump ( op1 | op2 << 8 ) )
 					goto out;
 
+				onBus ( stack[ sp ] );
 				push ( returnAddress >> 8 );
 				push ( returnAddress );
+				onBus ( op2 );
+				onBus ( opcode );
 
 				cyclesLeft -= 6;
 				continue;
@@ -485,9 +579,20 @@ void Cpu::runInstructions () noexcept
 				const auto	low = unsigned ( stack[ uint8_t ( sp + 1 ) ] );
 				const auto	address = low | unsigned ( stack[ uint8_t ( sp + 2 ) ] ) << 8;
 
+				const auto	memory = readMap[ address >> chunkBits ];
+
 				// RTS reads from the return address before it goes on to the next one
-				if ( ! readMap[ address >> chunkBits ] || isPort ( address ) || ! jump ( ( address + 1 ) & 0xFFFF ) )
+				if ( ! memory || isPort ( address ) || ! jump ( ( address + 1 ) & 0xFFFF ) )
 					goto out;
+
+				if constexpr ( isFast )
+				{
+					onBus ( stack[ sp ] );
+					onBus ( address );
+					onBus ( address >> 8 );
+					onBus ( memory[ address & chunkMask ] );
+					onBus ( opcode );
+				}
 
 				sp += 2;
 
@@ -502,13 +607,25 @@ void Cpu::runInstructions () noexcept
 		opcode = code[ offset + length ];
 		pc = ( pc + length + 1 ) & 0xFFFF;
 		cyclesLeft -= cycles;
+		onBus ( opcode );
 	}
 
 out:
 	if ( cyclesLeft == freeCycles )
 		return;
 
-	eventScheduler.skipCycles ( freeCycles - cyclesLeft );
+	if constexpr ( isFast )
+	{
+		eventScheduler.skipHalfCycles ( unsigned ( freeCycles - cyclesLeft ) );
+
+		lastFastCycle = eventScheduler.getHalfCycle ();
+		cyclesUntilIrqRemoval = std::max ( cyclesUntilIrqRemoval - ( freeCycles - cyclesLeft ), 0 );
+		busByte = uint8_t ( opcode );
+	}
+	else
+	{
+		eventScheduler.skipCycles ( freeCycles - cyclesLeft );
+	}
 
 	cycle = firstCycle ( int ( opcode ) );
 	programCounter = uint16_t ( pc );
@@ -523,6 +640,10 @@ out:
 	flags.setC ( carry != 0 );
 	flags.setV ( overflow );
 }
+//-----------------------------------------------------------------------------
+
+template void Cpu::runInstructions<false> () noexcept;
+template void Cpu::runInstructions<true> () noexcept;
 //-----------------------------------------------------------------------------
 
 }

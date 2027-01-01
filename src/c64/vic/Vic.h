@@ -172,6 +172,10 @@ private:
 		uint8_t		oldControl = 0;			// $D011 one cycle ago
 		uint8_t		cyclesUntilBus = 0;		// the CPU gets three more after BA went low
 
+		// A C128's CPU at 2 MHz
+		bool		wasFast = false;		// in the last cycle
+		bool		isMatrixFromCpu = false;	// the character comes at the end of the cycle
+
 		// Borders
 		bool		isVerticalBorder = true;
 		bool		willBeVerticalBorder = true;
@@ -371,6 +375,7 @@ private:
 	bool	hasSprite0Started = false;	// in this cycle
 
 	// Where these start in a line
+	unsigned	refreshStart = 0;
 	unsigned	matrixBusStart = 0;
 	unsigned	matrixBusEnd = 0;
 	unsigned	spriteDmaStart = 0;
@@ -436,6 +441,17 @@ private:
 
 	[[ nodiscard ]] Beam getBeam () const noexcept;
 	[[ nodiscard ]] bool hasNoEffect ( size_t reg, uint8_t value ) const noexcept;
+
+	static constexpr auto	speedRegister = 0x30u;
+
+	/**
+	* At 2 MHz the CPU also has the bus in the first half of a cycle. The VIC goes on as always, but doesn't get anything
+	* from the memory, it reads what the CPU does. Then no line is like any other
+	*/
+	[[ nodiscard ]] bool isFast () const noexcept	{	return ( s.regs[ speedRegister ] & 1 ) != 0;	}
+	void pokeForC128 ( size_t reg, uint8_t value ) noexcept;
+	void fetchFromCpu ( const VicCycle& cycle, uint8_t data ) noexcept;
+	void fetchMatrixFromCpu () noexcept;
 
 	/**
 	* What the CPU sends through a register in a cycle in which a sprite reads. Without the bus the sprite gets that
@@ -504,8 +520,9 @@ private:
 	// For something that can get on the screen, the line depends on it
 	[[ nodiscard ]] uint8_t readForLine ( uint16_t address ) noexcept;
 	[[ nodiscard ]] uint16_t getGraphicsAddress ( uint8_t control ) const noexcept;
-	[[ nodiscard ]] uint8_t fetchFirstHalf ( const VicCycle& cycle ) noexcept;
+	[[ nodiscard ]] uint8_t fetchFirstHalf ( const VicCycle& cycle, event_clock_t time ) noexcept;
 	[[ nodiscard ]] uint8_t fetchGraphicsByte () noexcept;
+	void goToNextColumn () noexcept;
 	[[ nodiscard ]] uint8_t fetchSpriteByte ( Sprite& sprite ) noexcept;
 	void fetchSpritesSecondHalf ( const VicCycle& cycle ) noexcept;
 	void fetchMatrixAndColor () noexcept;

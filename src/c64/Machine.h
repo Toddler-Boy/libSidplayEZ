@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "../EventScheduler.h"
@@ -130,8 +131,11 @@ public:
 	// A RAM expansion wants the bus for itself, but the video chip still comes first
 	void setDma ( bool isActive ) noexcept;
 
-	// How many cycles ago has the video chip asked for the bus? Negative = it doesn't want it
-	[[ nodiscard ]] int getBusTakenAge () const noexcept				{	return isBusAvailable ? -1 : int ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) - busTakenCycle );	}
+	// It will, from the next cycle on. At 2 MHz the CPU could still do something before that
+	void announceDma () noexcept										{	cpu.setDma ( true );	}
+
+	// How many cycles ago has the video chip asked for the bus? Negative = it doesn't want it, and at 2 MHz it never does
+	[[ nodiscard ]] int getBusTakenAge () const noexcept				{	return isBusAvailable || cpu.isFast () ? -1 : int ( eventScheduler.getTime ( EVENT_CLOCK_PHI2 ) - busTakenCycle );	}
 	[[ nodiscard ]] bool isBusTakenLate () const noexcept				{	return isBusLate;	}
 
 	void setLightpen ( bool isHigh ) noexcept;
@@ -155,6 +159,18 @@ public:
 
 	// The byte the CPU wants to read next, but always from the RAM
 	[[ nodiscard ]] uint8_t getNextOpcode () const noexcept				{	return mmu.readRam ( cpu.getProgramCounter () );	}
+
+	//
+	// A C128's video chip selects the speed of the CPU, and sees what's on its bus
+	//
+	void setFastCpu ( bool isFast, unsigned cyclesSinceRefresh, unsigned cyclesPerLine ) noexcept;
+	[[ nodiscard ]] uint8_t getCpuByte () const noexcept				{	return cpu.getBusByte ();	}
+
+	// How many cycles it was fast since the last reset
+	[[ nodiscard ]] event_clock_t getFastCycles () const noexcept		{	return fastCycles + ( cpu.isFast () ? eventScheduler.getTime ( EVENT_CLOCK_PHI1 ) - fastStart : 0 );	}
+
+	// At 2 MHz, nothing = the CPU didn't have the bus
+	[[ nodiscard ]] std::optional<uint8_t> getFastCpuByte ( const event_clock_t cycle, const event_phase_t phase ) const noexcept	{	return cpu.getFastByte ( cycle * 2 + phase );	}
 
 private:
 	// The first CIA has the keyboard and the joysticks and makes IRQs. Its port B is also the light pen
@@ -241,6 +257,10 @@ private:
 
 	uint16_t		lastIrqCycles = 0;
 	event_clock_t	irqStart = 0;
+
+	// Without the time since the last start
+	event_clock_t	fastCycles = 0;
+	event_clock_t	fastStart = 0;
 
 	void connectBanks () noexcept;
 	void connectExpansionPort () noexcept;

@@ -56,6 +56,8 @@ Cpu::Cpu ( EventScheduler& scheduler, CpuMemory& _memory ) noexcept
 	, bus ( _memory )
 	, noStealEvent ( *this )
 	, stealEvent ( *this )
+	, fastEvent ( *this )
+	, changeSpeedEvent ( *this )
 	, removeIrqEvent ( *this )
 {
 	initialize ();
@@ -77,6 +79,19 @@ void Cpu::initialize () noexcept
 	rdy = true;
 	isHardwareInterrupt = false;
 	isOverflowPending = false;
+	isStoppedAtRead = false;
+
+	isFastWanted = false;
+	isRunningFast = false;
+	isFirstFastCycle = false;
+	isBusAvailable = true;
+	losesNextHalf = false;
+	isDmaActive = false;
+	isWaitingForDma = false;
+	cyclesUntilIrqRemoval = 0;
+	lastFastCycle = -1;
+	hiddenCycle = -1;
+	busLog.clear ();
 
 	eventScheduler.schedule ( noStealEvent, 0, EVENT_CLOCK_PHI2 );
 }
@@ -113,43 +128,57 @@ void Cpu::eventWithSteals () noexcept
 	}
 	else
 	{
-		switch ( cycle )
-		{
-			case firstCycle ( CLIn ):
-				flags.setI ( false );
-				if ( isIrqAsserted && interruptCycle == noInterrupt )
-					interruptCycle = earlierInterrupt;
-				break;
-
-			case firstCycle ( SEIn ):
-				flags.setI ( true );
-				if ( ! isNmiPending && cycle <= interruptCycle + interruptDelay )
-					interruptCycle = noInterrupt;
-				break;
-
-			// Their throw-away reads
-			case firstCycle ( SHAiy ) + 3:
-			case firstCycle ( SHSay ) + 2:
-			case firstCycle ( SHYax ) + 2:
-			case firstCycle ( SHXay ) + 2:
-			case firstCycle ( SHAay ) + 2:
-				wasStoppedOnThrowAwayRead = true;
-				break;
-
-			default:
-				break;
-		}
-
-		// The first cycle of an interrupt's delay passes even now, but only that one
-		if ( interruptCycle == cycle )
-			interruptCycle--;
+		stopAtRead ();
 	}
+}
+//-----------------------------------------------------------------------------
+
+void Cpu::stopAtRead () noexcept
+{
+	isStoppedAtRead = true;
+
+	switch ( cycle )
+	{
+		case firstCycle ( CLIn ):
+			flags.setI ( false );
+			if ( isIrqAsserted && interruptCycle == noInterrupt )
+				interruptCycle = earlierInterrupt;
+			break;
+
+		case firstCycle ( SEIn ):
+			flags.setI ( true );
+			if ( ! isNmiPending && cycle <= interruptCycle + interruptDelay )
+				interruptCycle = noInterrupt;
+			break;
+
+		// Their throw-away reads
+		case firstCycle ( SHAiy ) + 3:
+		case firstCycle ( SHSay ) + 2:
+		case firstCycle ( SHYax ) + 2:
+		case firstCycle ( SHXay ) + 2:
+		case firstCycle ( SHAay ) + 2:
+			wasStoppedOnThrowAwayRead = true;
+			break;
+
+		default:
+			break;
+	}
+
+	// The first cycle of an interrupt's delay passes even now, but only that one
+	if ( interruptCycle == cycle )
+		interruptCycle--;
 }
 //-----------------------------------------------------------------------------
 
 void Cpu::setRdy ( const bool newRdy ) noexcept
 {
+	isBusAvailable = newRdy;
+
+	if ( isRunningFast )
+		return;
+
 	rdy = newRdy;
+	isStoppedAtRead = false;
 
 	eventScheduler.cancel ( rdy ? static_cast<Event&> ( stealEvent ) : static_cast<Event&> ( noStealEvent ) );
 	eventScheduler.schedule ( rdy ? static_cast<Event&> ( noStealEvent ) : static_cast<Event&> ( stealEvent ), 0, EVENT_CLOCK_PHI2 );
@@ -159,10 +188,10 @@ void Cpu::setRdy ( const bool newRdy ) noexcept
 void Cpu::triggerNmi () noexcept
 {
 	isNmiPending = true;
-	calculateInterruptTriggerCycle ();
+	calculateInterruptTriggerCycle ( getCyclesInThisHalf () );
 
 	// The first cycle of the delay passes in a stopped CPU, too
-	if ( ! rdy )
+	if ( isStopped () )
 	{
 		eventScheduler.cancel ( stealEvent );
 		eventScheduler.schedule ( stealEvent, 0, EVENT_CLOCK_PHI2 );
@@ -173,9 +202,9 @@ void Cpu::triggerNmi () noexcept
 void Cpu::triggerIrq ( const int cyclesAgo ) noexcept
 {
 	isIrqAsserted = true;
-	calculateInterruptTriggerCycle ( cyclesAgo );
+	calculateInterruptTriggerCycle ( cyclesAgo + getCyclesInThisHalf () );
 
-	if ( ! rdy && interruptCycle == cycle )
+	if ( isStopped () && interruptCycle == cycle )
 	{
 		eventScheduler.cancel ( stealEvent );
 		eventScheduler.schedule ( stealEvent, 0, EVENT_CLOCK_PHI2 );
@@ -189,6 +218,13 @@ void Cpu::clearIrq () noexcept
 
 	// The last one can still be on its way
 	eventScheduler.cancel ( removeIrqEvent );
+
+	if ( isRunningFast )
+	{
+		cyclesUntilIrqRemoval = interruptDelay + 1 - getCyclesInThisHalf ();
+		return;
+	}
+
 	eventScheduler.schedule ( removeIrqEvent, interruptDelay, EVENT_CLOCK_PHI1 );
 }
 //-----------------------------------------------------------------------------
@@ -237,7 +273,7 @@ void Cpu::fetchNextOpcode () noexcept
 		interruptCycle = earlierInterrupt;
 
 	if ( interruptCycle == noInterrupt && rdy ) [[ likely ]]
-		runInstructions ();
+		runInstructions<false> ();
 }
 //-----------------------------------------------------------------------------
 
@@ -274,6 +310,18 @@ void Cpu::throwAwayRead () noexcept
 // For a cycle whose read has no effect at all
 void Cpu::wasteCycle () noexcept
 {
+}
+//-----------------------------------------------------------------------------
+
+void Cpu::readWithoutX () noexcept	{	cpuRead ( uint8_t ( effectiveAddress - x ) );		}
+void Cpu::readWithoutY () noexcept	{	cpuRead ( uint8_t ( effectiveAddress - y ) );		}
+void Cpu::readStack () noexcept		{	cpuRead ( makeWord ( stackPage, stackPointer ) );	}
+//-----------------------------------------------------------------------------
+
+void Cpu::readPointerWithoutX () noexcept
+{
+	cpuRead ( pointer );
+	fetchLowPointerX ();
 }
 //-----------------------------------------------------------------------------
 
@@ -685,15 +733,20 @@ void Cpu::bit () noexcept
 }
 //-----------------------------------------------------------------------------
 
+void Cpu::jump () noexcept
+{
+	programCounter = effectiveAddress;
+	interruptsAndNextOpcode ();
+}
+//-----------------------------------------------------------------------------
+
 void Cpu::jmp () noexcept
 {
 	constexpr auto	jmpLength = 3;		// bytes and cycles
 
 	const auto	isLoop = effectiveAddress == uint16_t ( programCounter - jmpLength );
 
-	programCounter = effectiveAddress;
-
-	interruptsAndNextOpcode ();
+	jump ();
 
 	// JMP to itself: nothing changes until an interrupt comes. Only reading the I/O area could do something
 	if ( isLoop && cycle == firstCycle ( JMPw ) && interruptCycle == noInterrupt && ( effectiveAddress & 0xF000 ) != 0xD000 )
@@ -1032,13 +1085,39 @@ void Cpu::invalidOpcode () noexcept
 }
 //-----------------------------------------------------------------------------
 
+template <void ( Cpu::*function ) ()>
+constexpr Cpu::Access Cpu::getAccess () noexcept
+{
+	auto isOneOf = [] ( const auto... functions )	{	return ( ( function == functions ) || ... );	};
+
+	if ( isOneOf ( &Cpu::pushHighPC, &Cpu::pushLowPC, &Cpu::brkPushLowPC, &Cpu::pushSR, &Cpu::pha,
+				   &Cpu::popLowPC, &Cpu::popHighPC, &Cpu::popSR, &Cpu::pla,
+				   &Cpu::wasteCycle, &Cpu::fetchLowPointerX, &Cpu::fetchLowVector, &Cpu::fetchHighVector, &Cpu::invalidOpcode ) )
+		return Access::memory;
+
+	if ( isOneOf ( &Cpu::sha, &Cpu::shs, &Cpu::shx, &Cpu::shy ) )
+		return Access::changedAddress;
+
+	if ( isOneOf ( &Cpu::fetchLowEffAddr, &Cpu::fetchHighEffAddr, &Cpu::fetchHighEffAddrY, &Cpu::fetchHighEffAddrYForRead ) )
+		return Access::pointer;
+
+	if ( isOneOf ( &Cpu::throwAwayRead, &Cpu::readData, &Cpu::writeData, &Cpu::fixBranch, &Cpu::jmp, &Cpu::rti, &Cpu::rts,
+				   &Cpu::sta, &Cpu::stx, &Cpu::sty, &Cpu::sax,
+				   &Cpu::asl, &Cpu::lsr, &Cpu::rol, &Cpu::ror, &Cpu::inc, &Cpu::dec,
+				   &Cpu::dcp, &Cpu::isb, &Cpu::rla, &Cpu::rra, &Cpu::slo, &Cpu::sre ) )
+		return Access::effectiveAddress;
+
+	return Access::programCounter;
+}
+//-----------------------------------------------------------------------------
+
 /**
 * The CPU reads or writes in every cycle, and RDY only stops it at a read. All instructions start with
 * reads, their writes come at the end
 */
-constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
+constexpr Cpu::Cycles Cpu::buildCycles () noexcept
 {
-	CycleTable	table;
+	Cycles	table;
 
 	for ( auto i = 0u; i < 0x100; ++i )
 	{
@@ -1079,7 +1158,7 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				table[ next++ ] = read<&Cpu::fetchLowAddr> ();
 				break;
 
-			// Zero page,X. Reads from the address without the index in between, nobody notices that
+			// Zero page,X. Reads from the address without the index in between
 			case ADCzx: case ANDzx: case CMPzx: case EORzx: case LDAzx: case LDYzx: case NOPzx: case ORAzx:
 			case SBCzx:
 			case ASLzx: case DCPzx: case DECzx: case INCzx: case ISBzx: case LSRzx: case RLAzx: case ROLzx:
@@ -1088,7 +1167,7 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				[[ fallthrough ]];
 			case STAzx: case STYzx:
 				table[ next++ ] = read<&Cpu::fetchLowAddrX> ();
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readWithoutX> ();
 				break;
 
 			// Zero page,Y
@@ -1097,7 +1176,7 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				[[ fallthrough ]];
 			case STXzy: case SAXzy:
 				table[ next++ ] = read<&Cpu::fetchLowAddrY> ();
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readWithoutY> ();
 				break;
 
 			// Absolute
@@ -1169,7 +1248,7 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				[[ fallthrough ]];
 			case SAXix: case STAix:
 				table[ next++ ] = read<&Cpu::fetchLowPointer> ();
-				table[ next++ ] = read<&Cpu::fetchLowPointerX> ();
+				table[ next++ ] = read<&Cpu::fetchLowPointerX, &Cpu::readPointerWithoutX> ();
 				table[ next++ ] = read<&Cpu::fetchLowEffAddr> ();
 				table[ next++ ] = read<&Cpu::fetchHighEffAddr> ();
 				break;
@@ -1361,13 +1440,13 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 
 			// Reads the target's high byte only when the return address is on the stack
 			case JSRw:
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readStack> ();
 				table[ next++ ] = write<&Cpu::pushHighPC> ();
 				table[ next++ ] = write<&Cpu::pushLowPC> ();
 				table[ next++ ] = read<&Cpu::fetchHighAddr> ();
 				[[ fallthrough ]];
 			case JMPw: case JMPi:
-				table[ next++ ] = read<&Cpu::jmp> ();
+				table[ next++ ] = read<&Cpu::jmp, &Cpu::jump> ();
 				break;
 
 			case LASay:
@@ -1418,19 +1497,19 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				table[ next++ ] = write<&Cpu::pushSR> ();
 				break;
 
-			// The wasted cycles of the next four read from the stack, without any effect
+			// The wasted cycles of the next four read from the stack
 			case PLAn:
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readStack> ();
 				table[ next++ ] = read<&Cpu::pla> ();
 				break;
 
 			case PLPn:
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readStack> ();
 				table[ next++ ] = read<&Cpu::popSR> ();
 				break;
 
 			case RTIn:
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readStack> ();
 				table[ next++ ] = read<&Cpu::popSR> ();
 				table[ next++ ] = read<&Cpu::popLowPC> ();
 				table[ next++ ] = read<&Cpu::popHighPC> ();
@@ -1438,7 +1517,7 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 				break;
 
 			case RTSn:
-				table[ next++ ] = read<&Cpu::wasteCycle> ();
+				table[ next++ ] = read<&Cpu::wasteCycle, &Cpu::readStack> ();
 				table[ next++ ] = read<&Cpu::popLowPC> ();
 				table[ next++ ] = read<&Cpu::popHighPC> ();
 				table[ next++ ] = read<&Cpu::rts> ();
@@ -1573,7 +1652,20 @@ constexpr Cpu::CycleTable Cpu::buildCycleTable () noexcept
 }
 //-----------------------------------------------------------------------------
 
-constinit const Cpu::CycleTable	Cpu::cycleTable = buildCycleTable ();
+constexpr Cpu::CycleTable Cpu::buildCycleTable ( const bool isForFast ) noexcept
+{
+	const auto	cycles = buildCycles ();
+	CycleTable	table;
+
+	for ( auto i = size_t ( 0 ); i < table.size (); ++i )
+		table[ i ] = isForFast ? cycles[ i ].fast : cycles[ i ].slow;
+
+	return table;
+}
+//-----------------------------------------------------------------------------
+
+constinit const Cpu::CycleTable	Cpu::cycleTable = buildCycleTable ( false );
+constinit const Cpu::CycleTable	Cpu::fastCycleTable = buildCycleTable ( true );
 //-----------------------------------------------------------------------------
 
 }

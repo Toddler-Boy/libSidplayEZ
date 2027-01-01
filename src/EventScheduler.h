@@ -183,6 +183,30 @@ public:
 		currentTime += ( limit - currentTime - 1 ) / round * round;
 	}
 
+	//
+	// For a CPU that works in both halves of a cycle. The first half has an even number
+	//
+	[[ nodiscard ]] sidinline event_clock_t getHalfCycle () const noexcept		{	return currentTime;	}
+
+	// Something else happens then, or run () ends
+	[[ nodiscard ]] sidinline event_clock_t getNextHalfCycle () const noexcept	{	return std::min ( runEnd, firstEvent->triggerTime );	}
+
+	// Stays in front of getNextHalfCycle ()
+	sidinline void skipHalfCycles ( const unsigned int halfCycles ) noexcept	{	currentTime += halfCycles;	}
+
+	// In front of all others with the same time
+	void scheduleFirst ( Event& event, const unsigned int halfCycles ) noexcept
+	{
+		event.triggerTime = currentTime + halfCycles;
+
+		auto	scan = &firstEvent;
+		while ( *scan && ( *scan )->triggerTime < event.triggerTime )
+			scan = &( ( *scan )->next );
+
+		event.next = *scan;
+		*scan = &event;
+	}
+
 	[[ nodiscard ]] sidinline bool isPending ( const Event& event ) const noexcept
 	{
 		auto	scan = firstEvent;

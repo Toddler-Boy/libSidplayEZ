@@ -90,6 +90,9 @@ struct VicTiming final
 
 	// The very first ones only make a light pen interrupt at the start of a frame
 	bool			hasOldLightpen;
+
+	// The C128's ones have two more registers, $D030 selects 2 MHz for the CPU
+	bool			isForC128;
 };
 //-----------------------------------------------------------------------------
 

@@ -50,6 +50,8 @@ const FastVic::ModelData	FastVic::modelData[] =
 	{	312,	63,	&FastVic::clockPAL,		idlePAL		},
 	{	263,	65,	&FastVic::clockNTSC,	idleNTSC	},
 	{	312,	63,	&FastVic::clockPAL,		idlePAL		},
+	{	263,	65,	&FastVic::clockNTSC,	idleNTSC	},
+	{	312,	63,	&FastVic::clockPAL,		idlePAL		},
 };
 //-----------------------------------------------------------------------------
 

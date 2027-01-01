@@ -44,6 +44,8 @@ public:
 		mos6569R1,		// the first PAL ones
 		mos8562,		// NTSC, in the C64C
 		mos8565,		// PAL, in the C64C
+		mos8564,		// NTSC, in the C128
+		mos8566,		// PAL, in the C128
 	};
 
 	virtual void setModel ( Model model ) noexcept = 0;

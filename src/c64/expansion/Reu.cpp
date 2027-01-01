@@ -206,6 +206,7 @@ void Reu::execute () noexcept
 	machine.getMemory ().setTrigger ( Mmu::Trigger::fired );
 
 	// The CPU is still in the middle of its write
+	machine.announceDma ();
 	machine.getScheduler ().schedule ( startEvent, 0, EVENT_CLOCK_PHI1 );
 }
 //-----------------------------------------------------------------------------
